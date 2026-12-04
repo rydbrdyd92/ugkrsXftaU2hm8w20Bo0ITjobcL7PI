@@ -85,7 +85,7 @@ h3{margin:0 0 8px;font-size:15px}
 const CATS_E=['식비','카페/간식','교통','쇼핑','생활','주거/통신','의료','문화/여가','경조/기타'];
 const CATS_I=['급여','용돈','기타수입'];
 const KW=[
- ['카페/간식',/스타벅스|커피|카페|이디야|투썸|빽다방|메가MGC|메가커피|컴포즈|베이커리|파리바게|뚜레쥬르|던킨|배스킨|디저트/],
+ ['카페/간식',/스타벅스|커피|카페|이디야|투썸|빽다방|메가MGC|메가엠지씨|메가커피|컴포즈|베이커리|파리바게|뚜레쥬르|던킨|배스킨|디저트/],
  ['식비',/식당|치킨|배달의민족|배민|요기요|쿠팡이츠|맥도날드|버거|김밥|국밥|분식|피자|족발|한식|중식|일식|고기|횟집|도시락|롯데리아|서브웨이/],
  ['교통',/버스|지하철|택시|카카오T|티머니|코레일|SRT|KTX|주유|GS칼텍스|SK에너지|S-OIL|현대오일|하이패스|주차/],
  ['쇼핑',/쿠팡|11번가|G마켓|옥션|무신사|올리브영|다이소|아울렛|백화점|SSG|지그재그|에이블리|네이버페이/],
@@ -96,41 +96,48 @@ const KW=[
 ];
 function catGuess(s){s=String(s||'');for(const [c,re] of KW){if(re.test(s))return c}return ''}
 function parseNotice(raw,today){
-  const text=String(raw||'').replace(/\r/g,'');
+  const text=String(raw||'').replace(/\r/g,'').replace(/　/g,' ');
   const p2=n=>String(n).padStart(2,'0');
-  let amount=0,idx=-1,mm;
+  let amount=0,aStart=-1,idx=-1,mm;
   const re=/(\d[\d,]*)\s*원/g;
   while((mm=re.exec(text))){
     const before=text.slice(Math.max(0,mm.index-8),mm.index);
     if(/잔액|누적|한도|잔여|잔고/.test(before))continue;
-    amount=parseInt(mm[1].replace(/,/g,''),10);idx=mm.index+mm[0].length;break;
+    amount=parseInt(mm[1].replace(/,/g,''),10);aStart=mm.index;idx=mm.index+mm[0].length;break;
   }
   if(!amount){
     const m2=text.match(/(?:금액|결제|승인)\s*[:：]?\s*(\d[\d,]*)/);
-    if(m2){amount=parseInt(m2[1].replace(/,/g,''),10);idx=m2.index+m2[0].length;}
+    if(m2){amount=parseInt(m2[1].replace(/,/g,''),10);aStart=m2.index;idx=m2.index+m2[0].length;}
   }
   let type='e',prefix='';
   if(/취소|환불|환급/.test(text)){type='i';prefix='(취소) ';}
   else if(/출금|승인|결제|사용|납부|인출/.test(text))type='e';
   else if(/입금|급여|월급|이자/.test(text))type='i';
+  /* 한 줄에서 날짜·시간·금액·마스킹·결제 단어를 걷어내고 가맹점 후보만 남긴다 */
+  const strip=s=>String(s).split(/누적|잔액|한도|잔여/)[0]
+    .replace(/\[[^\]]*\]/g,' ')
+    .replace(/\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[\/.]\d{1,2}|\d{1,2}:\d{2}/g,' ')
+    .replace(/[\d,]+\s*원/g,' ')
+    .replace(/\*+/g,' ')
+    .replace(/일시불|할부\s*\d*\s*개월?|체크|승인취소|승인|결제|취소|완료|출금|입금|이체|납부|인출/g,' ')
+    .replace(/[()\/:]/g,' ').replace(/\s+/g,' ').trim();
+  const okBasic=c=>/[가-힣A-Za-z]/.test(c)&&c.length<=40&&!/Web발신|님$/.test(c);
+  const okStrict=c=>okBasic(c)&&!/카드|은행|뱅크/.test(c);
   let mer='';
-  const cleanMer=s=>{
-    s=s.split(/누적|잔액|한도|잔여|\n/)[0]
-      .replace(/\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[\/.]\d{1,2}|\d{1,2}:\d{2}/g,' ')
-      .replace(/[\[\]]/g,' ').replace(/\s+/g,' ').trim();
-    s=s.replace(/^[()\s]*(일시불|할부\s*\d+\s*개월?|체크|승인|결제|취소)[()\s]*/,'');
-    s=s.replace(/\s*(승인|결제|취소|완료)\s*$/,'').replace(/[()]/g,' ').replace(/\s+/g,' ').trim();
-    return s;
-  };
-  if(idx>=0)mer=cleanMer(text.slice(idx));
-  if(!mer&&amount){
-    const head=text.slice(0,Math.max(0,idx-String(amount).length)).split('\n').pop()||'';
-    mer=head.replace(/\[[^\]]*\]/g,' ').replace(/\d{4}[-./]\d{1,2}[-./]\d{1,2}/g,' ').replace(/\d{1,2}[\/.]\d{1,2}/g,' ').replace(/\d{1,2}:\d{2}/g,' ')
-      .replace(/[가-힣]\*+[가-힣]*님?/g,' ').replace(/\S*카드\S*/g,' ').replace(/승인|결제|출금|입금|일시불|[\d,]+원?/g,' ').replace(/\s+/g,' ').trim();
-  }
-  if(!mer&&amount){
-    const last=[...text.matchAll(/(\d[\d,]*)\s*원/g)].pop();
-    if(last){const t2=cleanMer(text.slice(last.index+last[0].length));if(/^[가-힣A-Za-z0-9 ]{1,20}$/.test(t2))mer=t2}
+  if(amount){
+    const lines=text.split('\n');
+    const ai=text.slice(0,aStart).split('\n').length-1;
+    const lineStart=text.lastIndexOf('\n',aStart-1)+1;
+    const tail=strip(text.slice(idx).split('\n')[0]);
+    const head=strip(text.slice(lineStart,aStart));
+    if(okBasic(tail))mer=tail;
+    else if(okStrict(head))mer=head;
+    if(!mer){for(let i=ai+1;i<lines.length&&!mer;i++){const c=strip(lines[i]);if(okBasic(c))mer=c}}
+    if(!mer){for(let i=ai-1;i>=0&&!mer;i--){const c=strip(lines[i]);if(okStrict(c))mer=c}}
+    if(!mer){
+      const last=[...text.matchAll(/(\d[\d,]*)\s*원/g)].pop();
+      if(last){const c=strip(text.slice(last.index+last[0].length).split('\n')[0]);if(okBasic(c)&&/^[가-힣A-Za-z0-9 ]{1,20}$/.test(c))mer=c}
+    }
   }
   mer=mer.replace(/\s+/g,' ').trim().slice(0,40);
   let d=today;
@@ -147,8 +154,8 @@ function parseNotice(raw,today){
       }
     }
   }
-  const cat=type==='i'?'기타수입':(catGuess(mer+' '+text)||'');
-  return {amount,type,merchant:(prefix+mer).trim(),date:d,cat};
+  const cat=type==='i'?'기타수입':(catGuess(mer)||(mer?'':catGuess(text))||'');
+  return {amount,type,merchant:(prefix+mer).trim().slice(0,40),date:d,cat};
 }
 // </parse>
 </script>
@@ -164,7 +171,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-04c';
+const VERSION='2026-12-04d';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
