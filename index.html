@@ -387,7 +387,7 @@ async function doExport(){
   try{
     const file=new File([data],name,{type:'application/json'});
     if(navigator.canShare&&navigator.canShare({files:[file]})){
-      await navigator.share({files:[file],title:'가계부 백업'});toast('백업을 내보냈어요');return;
+      await navigator.share({files:[file]});toast('백업을 내보냈어요');return;
     }
   }catch(e){if(e&&e.name==='AbortError')return}
   try{
