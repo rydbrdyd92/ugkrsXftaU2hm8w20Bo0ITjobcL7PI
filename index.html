@@ -164,6 +164,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
+const VERSION='2026-12-04c';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -345,6 +346,7 @@ function viewSettings(){
     h('div',{class:'sub'},Store.mode==='cloud'
       ?'내 Claude 계정의 비공개 저장소에 저장돼요. 같은 계정으로 열면 다른 기기에서도 보이고, 다른 사람은 볼 수 없어요.'
       :'이 폰(이 앱)에만 저장돼요. 서버로 전송되지 않아요. 앱을 삭제하거나 폰을 초기화하면 사라지니 주기적으로 백업하세요.')));
+  out.push(h('div',{class:'sub',style:'text-align:center'},'앱 버전 '+VERSION));
   const imp=h('textarea',{placeholder:'백업 JSON을 여기에 붙여넣기',id:'impText'});
   const file=h('input',{type:'file',accept:'.json,application/json',style:'display:none',onchange:async ev=>{
     const f=ev.target.files[0];if(!f)return;
@@ -352,7 +354,8 @@ function viewSettings(){
     ev.target.value='';
   }});
   out.push(h('div',{class:'card'},h('h3',null,'백업'),
-    h('button',{class:'btn sec',style:'margin-top:0',onclick:doExport},'백업 내보내기 (파일/공유)'),
+    h('button',{class:'btn sec',style:'margin-top:0',onclick:()=>doExport('share')},'백업 내보내기 (공유 시트)'),
+    h('button',{class:'btn sec',onclick:()=>doExport('download')},'백업 파일 다운로드'),
     h('button',{class:'btn sec',onclick:doCopy},'백업 내용 복사'),
     h('button',{class:'btn sec',onclick:()=>file.click()},'백업 파일 가져오기'),file,
     h('label',null,'또는 붙여넣어 가져오기'),imp,
@@ -380,13 +383,13 @@ async function buildBackup(){
   Object.keys(all).forEach(k=>{if(/^m-\d{4}-\d{2}$/.test(k)&&all[k]&&Array.isArray(all[k].tx))months[k.slice(2)]=all[k].tx});
   return JSON.stringify({app:'gagyebu',v:1,exported:new Date().toISOString(),settings:all.settings||S.settings,months},null,1);
 }
-async function doExport(){
+async function doExport(mode){
   let data;
   try{data=await buildBackup()}catch(e){toast('백업을 만들지 못했어요');return}
   const name='gagyebu-backup-'+todayStr()+'.json';
   try{
     const file=new File([data],name,{type:'application/json'});
-    if(navigator.canShare&&navigator.canShare({files:[file]})){
+    if(mode!=='download'&&navigator.canShare&&navigator.canShare({files:[file]})){
       await navigator.share({files:[file]});toast('백업을 내보냈어요');return;
     }
   }catch(e){if(e&&e.name==='AbortError')return}
