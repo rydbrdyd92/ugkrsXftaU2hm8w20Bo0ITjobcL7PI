@@ -187,7 +187,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-14b';
+const VERSION='2026-12-14c';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -377,6 +377,9 @@ function viewSettings(){
       try{localStorage.removeItem(NOTIF_SEEN)}catch(e){}
       toast('가져온 알림 기록을 지웠어요');
     }},'가져온 알림 기록 지우기')));
+  out.push(h('div',{class:'card'},h('h3',null,'지난 거래내역 파일 가져오기'),
+    h('div',{class:'sub'},'은행이나 카드사에서 내려받은 거래내역 파일(CSV, 엑셀)을 골라 주세요. 파일은 이 폰 안에서만 읽고 어디로도 보내지 않아요. 날짜·금액·내용 칸을 찾아 미리 보여 드리고, 확인한 뒤에 저장해요.'),
+    h('button',{class:'btn sec',onclick:()=>histFile.click()},'📂 거래내역 파일 고르기')));
   out.push(h('div',{class:'sub',style:'text-align:center'},'앱 버전 '+VERSION));
   const imp=h('textarea',{placeholder:'백업 JSON을 여기에 붙여넣기',id:'impText'});
   const file=h('input',{type:'file',accept:'.json,application/json',style:'display:none',onchange:async ev=>{
@@ -484,6 +487,235 @@ const notifFile=h('input',{type:'file',accept:'.txt,text/plain',style:'display:n
   ev.target.value='';
 }});
 document.body.append(notifFile);
+
+/* ---------- 지난 거래내역 파일 가져오기 ----------
+   은행·카드사에서 내려받은 파일(CSV, 엑셀 .xlsx, 웹 엑셀 .xls)을 폰 안에서만 읽어 내역으로 넣는다.
+   칸 이름을 보고 날짜·출금·입금·내용 칸을 찾고, 못 찾으면 직접 고르게 한다.
+   같은 날짜·종류·금액이 이미 있으면 그만큼 건너뛴다(알림으로 들어간 내역과 겹치지 않게). */
+function decodeText(buf){
+  const u8=new Uint8Array(buf);
+  let t='';
+  try{t=new TextDecoder('utf-8',{fatal:true}).decode(u8)}catch(e){t=''}
+  if(!t){try{t=new TextDecoder('euc-kr').decode(u8)}catch(e){t=new TextDecoder().decode(u8)}}
+  return t.replace(/^﻿/,'');
+}
+function parseCSV(text){
+  const rows=[];let row=[],cell='',q=false;
+  const delim=(text.split('\n')[0].split('\t').length>text.split('\n')[0].split(',').length)?'\t':',';
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(q){if(ch==='"'){if(text[i+1]==='"'){cell+='"';i++}else q=false}else cell+=ch;continue}
+    if(ch==='"'){q=true}
+    else if(ch===delim){row.push(cell);cell=''}
+    else if(ch==='\n'){row.push(cell);rows.push(row);row=[];cell=''}
+    else if(ch!=='\r')cell+=ch;
+  }
+  if(cell!==''||row.length){row.push(cell);rows.push(row)}
+  return rows;
+}
+function parseHTMLTable(text){
+  const doc=new DOMParser().parseFromString(text,'text/html');
+  let best=null;
+  doc.querySelectorAll('table').forEach(t=>{if(!best||t.rows.length>best.rows.length)best=t});
+  if(!best)return [];
+  return [...best.rows].map(r=>[...r.cells].map(c=>c.textContent.replace(/\s+/g,' ').trim()));
+}
+async function inflateRaw(data){
+  const s=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+async function unzip(buf,want){
+  const dv=new DataView(buf),u8=new Uint8Array(buf),out={};
+  let e=-1;
+  for(let i=u8.length-22;i>=Math.max(0,u8.length-66000);i--){if(dv.getUint32(i,true)===0x06054b50){e=i;break}}
+  if(e<0)throw new Error('엑셀 파일을 읽지 못했어요');
+  let p=dv.getUint32(e+16,true);const n=dv.getUint16(e+10,true);
+  const dec=new TextDecoder();
+  for(let k=0;k<n;k++){
+    if(dv.getUint32(p,true)!==0x02014b50)break;
+    const method=dv.getUint16(p+10,true),csize=dv.getUint32(p+20,true);
+    const nl=dv.getUint16(p+28,true),xl=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true);
+    const off=dv.getUint32(p+42,true);
+    const name=dec.decode(u8.subarray(p+46,p+46+nl));
+    p+=46+nl+xl+cl;
+    if(!want(name))continue;
+    const start=off+30+dv.getUint16(off+26,true)+dv.getUint16(off+28,true);
+    const data=u8.subarray(start,start+csize);
+    out[name]=method===0?data:await inflateRaw(data);
+  }
+  return out;
+}
+async function parseXLSX(buf){
+  const files=await unzip(buf,nm=>nm==='xl/sharedStrings.xml'||/^xl\/worksheets\/sheet\d+\.xml$/.test(nm));
+  const dec=new TextDecoder(),dp=new DOMParser();
+  const shared=[];
+  if(files['xl/sharedStrings.xml']){
+    const x=dp.parseFromString(dec.decode(files['xl/sharedStrings.xml']),'application/xml');
+    for(const si of x.getElementsByTagName('si'))shared.push([...si.getElementsByTagName('t')].map(t=>t.textContent).join(''));
+  }
+  const sheets=Object.keys(files).filter(k=>k.indexOf('worksheets')>0).sort((a,b)=>parseInt(a.match(/\d+/)[0])-parseInt(b.match(/\d+/)[0]));
+  if(!sheets.length)throw new Error('엑셀 시트를 찾지 못했어요');
+  const x=dp.parseFromString(dec.decode(files[sheets[0]]),'application/xml');
+  const rows=[];
+  for(const r of x.getElementsByTagName('row')){
+    const row=[];
+    for(const c of r.getElementsByTagName('c')){
+      const ref=c.getAttribute('r')||'';const letters=(ref.match(/^[A-Z]+/)||[''])[0];
+      let col=row.length;
+      if(letters){col=0;for(const ch of letters)col=col*26+(ch.charCodeAt(0)-64);col--}
+      const t=c.getAttribute('t');const v=c.getElementsByTagName('v')[0];
+      let val='';
+      if(t==='s')val=v?shared[+v.textContent]||'':'';
+      else if(t==='inlineStr')val=[...c.getElementsByTagName('t')].map(z=>z.textContent).join('');
+      else val=v?v.textContent:'';
+      while(row.length<col)row.push('');
+      row[col]=val;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+async function readTable(file){
+  const buf=await file.arrayBuffer();const u8=new Uint8Array(buf);
+  if(u8[0]===0x50&&u8[1]===0x4b)return parseXLSX(buf);
+  if(u8[0]===0xd0&&u8[1]===0xcf)throw new Error('예전 엑셀(.xls) 형식이라 바로 읽을 수 없어요. 파일을 Numbers에서 열어 CSV로 내보낸 뒤 가져와 주세요');
+  const text=decodeText(buf);
+  if(/<table/i.test(text))return parseHTMLTable(text);
+  return parseCSV(text);
+}
+
+const HDR={
+  date:/거래\s*일시|거래\s*일자|거래일|이용\s*일시|이용\s*일자|이용일|승인\s*일시|승인\s*일자|일시|일자|날짜/,
+  time:/시간|시각/,
+  out:/출금|찾으신|지급|인출|이용\s*금액|승인\s*금액|결제\s*금액/,
+  inn:/입금|맡기신/,
+  amt:/^\s*(거래\s*)?금액/,
+  kind:/구분|입출|거래\s*종류/,
+  desc:/적요|내용|기재|받는|보낸|메모|거래처|상대|통장\s*표시|가맹점|이용\s*하신\s*곳|사용처/,
+  skip:/잔액|잔고|수수료|취소\s*금액|할부|개월|포인트/
+};
+function findHeader(rows){
+  for(let i=0;i<Math.min(rows.length,40);i++){
+    const r=rows[i].map(c=>String(c||'').trim());
+    const m={date:-1,time:-1,out:-1,inn:-1,amt:-1,kind:-1,desc:[]};
+    r.forEach((c,j)=>{
+      if(!c)return;
+      if(HDR.skip.test(c)&&!HDR.inn.test(c)&&!/출금/.test(c))return;
+      if(m.date<0&&HDR.date.test(c))m.date=j;
+      else if(m.time<0&&HDR.time.test(c))m.time=j;
+      else if(m.inn<0&&HDR.inn.test(c))m.inn=j;
+      else if(m.out<0&&HDR.out.test(c))m.out=j;
+      else if(m.amt<0&&HDR.amt.test(c))m.amt=j;
+      else if(m.kind<0&&HDR.kind.test(c))m.kind=j;
+      else if(HDR.desc.test(c))m.desc.push(j);
+    });
+    if(m.out<0&&m.inn<0&&m.amt>=0)m.out=m.amt;
+    if(m.date>=0&&(m.out>=0||m.inn>=0))return {row:i,map:m};
+  }
+  return null;
+}
+function cellDate(v){
+  const s=String(v||'').trim();
+  if(/^\d{5}(\.\d+)?$/.test(s)){const n=+s;if(n>20000&&n<80000){const d=new Date(Date.UTC(1899,11,30)+Math.floor(n)*864e5);return d.getUTCFullYear()+'-'+pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())}}
+  let m=s.match(/(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
+  if(m)return m[1]+'-'+pad(m[2])+'-'+pad(m[3]);
+  m=s.match(/^(\d{4})(\d{2})(\d{2})/);
+  if(m)return m[1]+'-'+m[2]+'-'+m[3];
+  m=s.match(/^(\d{2})[-./](\d{1,2})[-./](\d{1,2})/);
+  if(m)return '20'+m[1]+'-'+pad(m[2])+'-'+pad(m[3]);
+  return '';
+}
+function cellNum(v){
+  const s=String(v||'').replace(/[,\s원₩]/g,'');
+  if(!/\d/.test(s))return 0;
+  const n=parseFloat(s.replace(/[^\d.\-]/g,''));
+  return Number.isFinite(n)?n:0;
+}
+function rowsToTx(rows,hdr){
+  const m=hdr.map,out=[];let bills=0,bad=0;
+  for(let i=hdr.row+1;i<rows.length;i++){
+    const r=rows[i];if(!r||!r.some(c=>String(c||'').trim()))continue;
+    const d=cellDate(r[m.date]);if(!d){bad++;continue}
+    const desc=m.desc.map(j=>String(r[j]||'').trim()).filter(Boolean).join(' ').replace(/\s+/g,' ').trim();
+    let t='',a=0;
+    const o=m.out>=0?cellNum(r[m.out]):0,n=m.inn>=0&&m.inn!==m.out?cellNum(r[m.inn]):0;
+    if(m.out>=0&&m.inn>=0&&m.inn!==m.out){if(o>0){t='e';a=o}else if(n>0){t='i';a=n}}
+    else{
+      const col=m.out>=0?m.out:m.inn;
+      const v=cellNum(r[col]);const k=m.kind>=0?String(r[m.kind]||''):'';
+      if(v===0){bad++;continue}
+      if(/입금|수입|환불|취소/.test(k))t='i';
+      else if(/출금|지출|결제|승인|사용|지급/.test(k))t='e';
+      else if(m.out>=0)t=v<0?'i':'e';
+      else t=v<0?'e':'i';
+      a=Math.abs(v);
+    }
+    if(!t||!a){bad++;continue}
+    a=Math.round(a);
+    if(t==='e'&&isCardBill('출금 '+desc)){bills++;continue}
+    const c=t==='i'?(/급여|월급|상여/.test(desc)?'급여':'기타수입'):(catGuess(desc)||'경조/기타');
+    out.push({d,t,a,c,m:desc.slice(0,60)});
+  }
+  return {tx:out,bills,bad};
+}
+async function addImported(list){
+  const byYM={};list.forEach(x=>{(byYM[ymOf(x.d)]=byYM[ymOf(x.d)]||[]).push(x)});
+  let added=0,dup=0,lastYM='';
+  for(const ym of Object.keys(byYM).sort()){
+    await loadMonth(ym);
+    const have={};S.months[ym].forEach(t=>{const k=t.d+'|'+t.t+'|'+t.a;have[k]=(have[k]||0)+1});
+    let ch=false;
+    for(const x of byYM[ym]){
+      const k=x.d+'|'+x.t+'|'+x.a;
+      if(have[k]>0){have[k]--;dup++;continue}
+      S.months[ym].push(Object.assign({id:uid()},x));added++;ch=true;lastYM=ym;
+    }
+    if(ch)await persist(ym);
+  }
+  return {added,dup,lastYM};
+}
+let IMP=null;
+function colSelect(label,key,multi){
+  const opts=[h('option',{value:'-1'},'(없음)')].concat(IMP.header.map((c,j)=>h('option',{value:String(j)},(c||('칸 '+(j+1))).slice(0,20))));
+  const sel=h('select',{style:'width:100%;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-size:16px'},opts);
+  sel.value=String(multi?(IMP.hdr.map.desc[0]??-1):IMP.hdr.map[key]);
+  sel.addEventListener('change',()=>{const v=+sel.value;if(multi)IMP.hdr.map.desc=v>=0?[v]:[];else IMP.hdr.map[key]=v;drawImport()});
+  return [h('label',null,label),sel];
+}
+function drawImport(){
+  const res=rowsToTx(IMP.rows,IMP.hdr);
+  IMP.res=res;
+  const kids=[h('h3',null,'거래내역 가져오기'),h('div',{class:'sub'},IMP.name+' · 이 폰 안에서만 읽어요')];
+  kids.push(...colSelect('날짜 칸','date'),...colSelect('출금(지출) 금액 칸','out'),...colSelect('입금(수입) 금액 칸','inn'),...colSelect('내용 칸','desc',true));
+  kids.push(h('div',{class:'sub',style:'margin-top:12px'},'금액 칸이 하나뿐이면 출금 칸에만 고르세요. 마이너스(-) 금액은 수입으로 봐요.'));
+  const prev=res.tx.slice(0,4);
+  kids.push(h('div',{class:'card',style:'padding:2px 16px'},prev.length?prev.map(t=>h('div',{class:'row'},h('div',{class:'l'},h('b',null,t.m||t.c),h('small',null,t.d+' · '+t.c)),h('div',{class:'r '+(t.t==='i'?'inc':'')},(t.t==='i'?'+':'-')+won(t.a)))):h('div',{class:'empty'},'읽을 수 있는 내역이 없어요. 칸을 다시 골라 보세요.')));
+  let note=res.tx.length+'건을 찾았어요';
+  if(res.bills)note+=' · 카드 대금 출금 '+res.bills+'건 제외';
+  if(res.bad)note+=' · 읽지 못한 줄 '+res.bad+'건';
+  kids.push(h('div',{class:'sub'},note+'. 이미 같은 날짜·금액으로 들어간 내역은 건너뛰어요.'));
+  kids.push(h('button',{class:'btn',onclick:async()=>{
+    if(!IMP.res.tx.length){toast('가져올 내역이 없어요');return}
+    const r=await addImported(IMP.res.tx);closeSheet();IMP=null;
+    if(r.lastYM)S.ym=r.lastYM;render();
+    toast(r.added+'건을 저장했어요'+(r.dup?' · 이미 있는 것 '+r.dup+'건':''));
+  }},res.tx.length+'건 가져오기'));
+  kids.push(h('button',{class:'btn sec',style:'margin-top:8px',onclick:()=>{IMP=null;closeSheet()}},'닫기'));
+  $('#sheet').replaceChildren(...kids);
+}
+const histFile=h('input',{type:'file',accept:'.csv,.txt,.xls,.xlsx,.html,.htm,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',style:'display:none',onchange:async ev=>{
+  const f=ev.target.files[0];ev.target.value='';if(!f)return;
+  try{
+    const rows=(await readTable(f)).filter(r=>Array.isArray(r));
+    if(!rows.length)throw new Error('파일에 내용이 없어요');
+    const hdr=findHeader(rows)||{row:0,map:{date:-1,time:-1,out:-1,inn:-1,amt:-1,kind:-1,desc:[]}};
+    const width=Math.max(...rows.slice(hdr.row,hdr.row+20).map(r=>r.length));
+    const header=Array.from({length:width},(_,j)=>String((rows[hdr.row]||[])[j]||'').trim());
+    IMP={name:f.name,rows,hdr,header};
+    F=null;drawImport();$('#shade').hidden=false;$('#sheet').hidden=false;
+  }catch(e){toast('파일을 읽지 못했어요: '+e.message)}
+}});
+document.body.append(histFile);
 
 /* ---------- backup ---------- */
 async function buildBackup(){
