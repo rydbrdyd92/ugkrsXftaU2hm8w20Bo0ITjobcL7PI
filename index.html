@@ -171,7 +171,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-04d';
+const VERSION='2026-12-14a';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -277,6 +277,7 @@ function viewList(){
       h('span',{class:left<0?'exp':''},left>=0?won(left)+' 남음':won(-left)+' 초과')),budgetBar(e,b));
   }
   out.push(sum);
+  out.push(h('button',{class:'btn sec',style:'margin-top:0',onclick:()=>notifFile.click()},'📥 카드 알림 가져오기'));
   const tx=monthTx(S.ym).slice().sort((a,b)=>a.d<b.d?1:a.d>b.d?-1:(b.id>a.id?1:-1));
   if(!tx.length){out.push(h('div',{class:'empty'},'아직 내역이 없어요.',h('br'),'+ 버튼으로 추가하거나 알림 문구를 붙여넣어 보세요.'));return out}
   const groups={};
@@ -353,6 +354,13 @@ function viewSettings(){
     h('div',{class:'sub'},Store.mode==='cloud'
       ?'내 Claude 계정의 비공개 저장소에 저장돼요. 같은 계정으로 열면 다른 기기에서도 보이고, 다른 사람은 볼 수 없어요.'
       :'이 폰(이 앱)에만 저장돼요. 서버로 전송되지 않아요. 앱을 삭제하거나 폰을 초기화하면 사라지니 주기적으로 백업하세요.')));
+  out.push(h('div',{class:'card'},h('h3',null,'카드 알림 가져오기'),
+    h('div',{class:'sub'},'단축어가 쌓아 둔 가계부_알림.txt 파일을 내역 탭의 [카드 알림 가져오기]로 고르면, 아직 안 들어간 알림만 저장돼요. 같은 파일을 여러 번 골라도 중복되지 않아요.'),
+    h('button',{class:'btn sec',onclick:()=>{
+      if(!confirm('가져온 알림 기록을 지울까요? 다음에 같은 파일을 고르면 모든 알림이 다시 들어가요.'))return;
+      try{localStorage.removeItem(NOTIF_SEEN)}catch(e){}
+      toast('가져온 알림 기록을 지웠어요');
+    }},'가져온 알림 기록 지우기')));
   out.push(h('div',{class:'sub',style:'text-align:center'},'앱 버전 '+VERSION));
   const imp=h('textarea',{placeholder:'백업 JSON을 여기에 붙여넣기',id:'impText'});
   const file=h('input',{type:'file',accept:'.json,application/json',style:'display:none',onchange:async ev=>{
@@ -382,6 +390,77 @@ async function goMonth(n){
   S.ym=shiftYM(S.ym,n);
   await loadMonth(S.ym);render();
 }
+
+/* ---------- 카드 알림 가져오기 ----------
+   iOS 단축어 '알림' 자동화가 카드 앱 알림을 '나의 iPhone/가계부/가계부_알림.txt'에 쌓아 두면,
+   [알림 가져오기]로 그 파일을 골라 아직 안 들어간 알림만 내역으로 저장한다.
+   파일 형식(알림 하나당):
+     ---가계부---
+     시각: 2026-12-14 10:30
+     앱: KB Pay
+     제목: …
+     내용: …            (여러 줄 가능)
+   이미 가져온 알림 표시는 이 기기에만(gbn:seen) 저장되고 백업에는 들어가지 않는다. */
+const NOTIF_SEP='---가계부---';
+const NOTIF_SEEN='gbn:seen';
+function splitNotif(text){
+  const out=[];
+  for(const part of String(text||'').replace(/\r\n?/g,'\n').split(NOTIF_SEP)){
+    const raw=part.trim();if(!raw)continue;
+    const b={time:'',app:'',title:'',body:''};const body=[];let inBody=false;
+    for(const line of raw.split('\n')){
+      if(inBody){body.push(line);continue}
+      const m=line.match(/^\s*(시각|앱|제목|내용)\s*[:：]\s?(.*)$/);
+      if(!m){body.push(line);inBody=true;continue}
+      if(m[1]==='시각')b.time=m[2].trim();
+      else if(m[1]==='앱')b.app=m[2].trim();
+      else if(m[1]==='제목')b.title=m[2].trim();
+      else{body.push(m[2]);inBody=true}
+    }
+    b.body=body.join('\n').trim();
+    out.push(b);
+  }
+  return out;
+}
+function notifKey(b){
+  const s=[b.time,b.app,b.title,b.body].join('|');let x=0x811c9dc5;
+  for(let i=0;i<s.length;i++){x^=s.charCodeAt(i);x=Math.imul(x,0x01000193)>>>0}
+  return x.toString(36);
+}
+function loadSeen(){try{const v=JSON.parse(localStorage.getItem(NOTIF_SEEN)||'[]');return Array.isArray(v)?v:[]}catch(e){return []}}
+function saveSeen(list){try{localStorage.setItem(NOTIF_SEEN,JSON.stringify(list.slice(-5000)))}catch(e){}}
+async function importNotif(text){
+  const blocks=splitNotif(text);
+  if(!blocks.length){toast('가져올 알림이 없어요. 파일을 확인해 주세요.');return}
+  const seenList=loadSeen(),seen=new Set(seenList);
+  let added=0,skipped=0,ignored=0;const touched=new Set();let lastYM='';
+  for(const b of blocks){
+    const k=notifKey(b);
+    if(seen.has(k)){skipped++;continue}
+    const day=/^\d{4}-\d{2}-\d{2}/.test(b.time)?b.time.slice(0,10):todayStr();
+    let r=parseNotice(b.body,day);
+    if(!r.amount&&b.title)r=parseNotice(b.title+'\n'+b.body,day);
+    seen.add(k);seenList.push(k);
+    if(!r.amount){ignored++;continue}
+    const rec={id:uid(),d:r.date,t:r.type,a:r.amount,c:r.cat||(r.type==='i'?'기타수입':(catGuess(r.merchant)||'경조/기타')),m:r.merchant};
+    const ym=ymOf(rec.d);
+    await loadMonth(ym);S.months[ym].push(rec);touched.add(ym);added++;lastYM=ym;
+  }
+  for(const ym of touched)await persist(ym);
+  saveSeen(seenList);
+  if(added&&lastYM)S.ym=lastYM;
+  render();
+  let msg=added?('새 내역 '+added+'건을 저장했어요'):'새로 들어갈 내역이 없어요';
+  if(skipped)msg+=' · 이미 가져온 것 '+skipped+'건';
+  if(ignored)msg+=' · 결제가 아닌 알림 '+ignored+'건';
+  toast(msg);
+}
+const notifFile=h('input',{type:'file',accept:'.txt,text/plain',style:'display:none',onchange:async ev=>{
+  const f=ev.target.files[0];if(!f)return;
+  try{await importNotif(await f.text())}catch(e){toast('알림을 가져오지 못했어요: '+e.message)}
+  ev.target.value='';
+}});
+document.body.append(notifFile);
 
 /* ---------- backup ---------- */
 async function buildBackup(){
