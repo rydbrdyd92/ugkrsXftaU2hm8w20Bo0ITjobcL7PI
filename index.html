@@ -187,7 +187,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-14e';
+const VERSION='2026-12-14f';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -457,7 +457,7 @@ async function importNotif(text){
   const blocks=splitNotif(text);
   if(!blocks.length){toast('가져올 알림이 없어요. 파일을 확인해 주세요.');return}
   const seenList=loadSeen(),seen=new Set(seenList);
-  let added=0,skipped=0,ignored=0,bills=0,dup=0,blank=0;const touched=new Set();let lastYM='';
+  let added=0,skipped=0,ignored=0,bills=0,dup=0,blank=0,pair=0;const recent=[];const touched=new Set();let lastYM='';
   const have={};
   for(const b of blocks){
     const k=notifKey(b);
@@ -473,12 +473,23 @@ async function importNotif(text){
     seen.add(k);seenList.push(k);
     if(isCardBill(b.title+'\n'+b.body)){bills++;continue}
     const rec={id:uid(),d:r.date,t:r.type,a:r.amount,c:r.cat||(r.type==='i'?'기타수입':(catGuess(r.merchant)||'경조/기타')),m:r.merchant};
+    /* 같은 결제가 카드 앱과 은행 앱(체크카드 출금)에서, 또는 한 앱에서 두 번 알려 오는 경우: 몇 분 안의 같은 금액은 한 건으로 */
+    const tm=(b.time.match(/(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})/)||null);
+    const ts=tm?Date.UTC(+tm[1],tm[2]-1,+tm[3],+tm[4],+tm[5]):null;
+    const txt=b.title+'\n'+b.body;
+    const twin=recent.find(x=>x.t===rec.t&&x.a===rec.a&&x.d===rec.d&&(ts==null||x.ts==null||Math.abs(x.ts-ts)<=3*60000));
+    if(twin){
+      pair++;
+      if(/승인/.test(txt)&&!twin.card){twin.rec.m=rec.m;twin.rec.c=rec.c;twin.card=true;touched.add(ymOf(twin.rec.d))}
+      continue;
+    }
     const ym=ymOf(rec.d);
     await loadMonth(ym);
     if(!have[ym]){have[ym]={};S.months[ym].forEach(t=>{const q=t.d+'|'+t.t+'|'+t.a;have[ym][q]=(have[ym][q]||0)+1})}
     const q=rec.d+'|'+rec.t+'|'+rec.a;
     if(have[ym][q]>0){have[ym][q]--;dup++;continue}
     S.months[ym].push(rec);touched.add(ym);added++;lastYM=ym;
+    recent.push({rec,t:rec.t,a:rec.a,d:rec.d,ts,card:/승인/.test(txt)});
   }
   for(const ym of touched)await persist(ym);
   saveSeen(seenList);
@@ -487,6 +498,7 @@ async function importNotif(text){
   let msg=added?('새 내역 '+added+'건을 저장했어요'):'새로 들어갈 내역이 없어요';
   if(skipped)msg+=' · 이미 가져온 것 '+skipped+'건';
   if(dup)msg+=' · 같은 날짜·금액이 이미 있는 것 '+dup+'건';
+  if(pair)msg+=' · 같은 결제의 겹친 알림 '+pair+'건은 하나로 합침';
   if(bills)msg+=' · 카드 대금 출금 '+bills+'건 제외';
   if(ignored)msg+=' · 결제가 아닌 알림 '+ignored+'건';
   if(blank)msg+=' · 내용이 비어 있는 알림 '+blank+'건(단축어의 제목·본문 변수를 확인해 주세요)';
