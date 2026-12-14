@@ -187,7 +187,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-14d';
+const VERSION='2026-12-14e';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -431,7 +431,7 @@ function splitNotif(text){
       if(inBody){body.push(line);continue}
       const m=line.match(/^\s*(시각|앱|제목|내용)\s*[:：]\s?(.*)$/);
       if(!m){body.push(line);inBody=true;continue}
-      if(m[1]==='시각')b.time=m[2].trim();
+      if(m[1]==='시각')b.time=m[2].trim().replace(/^\[\s*|\s*\]$/g,'');
       else if(m[1]==='앱')b.app=m[2].trim();
       else if(m[1]==='제목')b.title=m[2].trim();
       else{body.push(m[2]);inBody=true}
@@ -457,11 +457,14 @@ async function importNotif(text){
   const blocks=splitNotif(text);
   if(!blocks.length){toast('가져올 알림이 없어요. 파일을 확인해 주세요.');return}
   const seenList=loadSeen(),seen=new Set(seenList);
-  let added=0,skipped=0,ignored=0,bills=0,dup=0;const touched=new Set();let lastYM='';
+  let added=0,skipped=0,ignored=0,bills=0,dup=0,blank=0;const touched=new Set();let lastYM='';
   const have={};
   for(const b of blocks){
     const k=notifKey(b);
     if(seen.has(k)){skipped++;continue}
+    if(!b.time&&!b.app&&!b.title&&b.body.replace(/[\s.·,\-]/g,'').length<2)continue;
+    /* 단축어가 알림 내용 대신 변수 이름 글자를 그대로 적은 경우 */
+    if(/^\s*\[?[^\]\n]*단축어\s*입력[^\]\n]*\]?\s*$/.test(b.body)||!b.body){blank++;continue}
     const day=/^\d{4}-\d{2}-\d{2}/.test(b.time)?b.time.slice(0,10):todayStr();
     let r=parseNotice(b.body,day);
     if(!r.amount&&b.title)r=parseNotice(b.title+'\n'+b.body,day);
@@ -486,6 +489,7 @@ async function importNotif(text){
   if(dup)msg+=' · 같은 날짜·금액이 이미 있는 것 '+dup+'건';
   if(bills)msg+=' · 카드 대금 출금 '+bills+'건 제외';
   if(ignored)msg+=' · 결제가 아닌 알림 '+ignored+'건';
+  if(blank)msg+=' · 내용이 비어 있는 알림 '+blank+'건(단축어의 제목·본문 변수를 확인해 주세요)';
   toast(msg);
 }
 const notifFile=h('input',{type:'file',accept:'.txt,text/plain',style:'display:none',onchange:async ev=>{
