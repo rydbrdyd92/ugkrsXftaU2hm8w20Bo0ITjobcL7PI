@@ -187,7 +187,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-14c';
+const VERSION='2026-12-14d';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -373,7 +373,7 @@ function viewSettings(){
   out.push(h('div',{class:'card'},h('h3',null,'알림 가져오기'),
     h('div',{class:'sub'},'단축어가 쌓아 둔 가계부_알림.txt 파일을 내역 탭의 [알림 가져오기]로 고르면, 아직 안 들어간 알림만 저장돼요. 같은 파일을 여러 번 골라도 중복되지 않아요. 은행 입출금 알림도 함께 들어가고, 통장에서 카드 대금이 빠져나가는 출금은 카드 결제와 겹치지 않게 빼요.'),
     h('button',{class:'btn sec',onclick:()=>{
-      if(!confirm('가져온 알림 기록을 지울까요? 다음에 같은 파일을 고르면 모든 알림이 다시 들어가요.'))return;
+      if(!confirm('가져온 알림 기록을 지울까요? 다음에 같은 파일을 고르면 알림을 처음부터 다시 읽어요. 같은 날짜·금액으로 이미 들어간 내역은 건너뛰어요.'))return;
       try{localStorage.removeItem(NOTIF_SEEN)}catch(e){}
       toast('가져온 알림 기록을 지웠어요');
     }},'가져온 알림 기록 지우기')));
@@ -457,19 +457,25 @@ async function importNotif(text){
   const blocks=splitNotif(text);
   if(!blocks.length){toast('가져올 알림이 없어요. 파일을 확인해 주세요.');return}
   const seenList=loadSeen(),seen=new Set(seenList);
-  let added=0,skipped=0,ignored=0,bills=0;const touched=new Set();let lastYM='';
+  let added=0,skipped=0,ignored=0,bills=0,dup=0;const touched=new Set();let lastYM='';
+  const have={};
   for(const b of blocks){
     const k=notifKey(b);
     if(seen.has(k)){skipped++;continue}
     const day=/^\d{4}-\d{2}-\d{2}/.test(b.time)?b.time.slice(0,10):todayStr();
     let r=parseNotice(b.body,day);
     if(!r.amount&&b.title)r=parseNotice(b.title+'\n'+b.body,day);
-    seen.add(k);seenList.push(k);
+    /* 금액을 못 읽은 알림은 기록하지 않는다: 앱이 고쳐지면 다음에 다시 읽을 수 있게 */
     if(!r.amount){ignored++;continue}
+    seen.add(k);seenList.push(k);
     if(isCardBill(b.title+'\n'+b.body)){bills++;continue}
     const rec={id:uid(),d:r.date,t:r.type,a:r.amount,c:r.cat||(r.type==='i'?'기타수입':(catGuess(r.merchant)||'경조/기타')),m:r.merchant};
     const ym=ymOf(rec.d);
-    await loadMonth(ym);S.months[ym].push(rec);touched.add(ym);added++;lastYM=ym;
+    await loadMonth(ym);
+    if(!have[ym]){have[ym]={};S.months[ym].forEach(t=>{const q=t.d+'|'+t.t+'|'+t.a;have[ym][q]=(have[ym][q]||0)+1})}
+    const q=rec.d+'|'+rec.t+'|'+rec.a;
+    if(have[ym][q]>0){have[ym][q]--;dup++;continue}
+    S.months[ym].push(rec);touched.add(ym);added++;lastYM=ym;
   }
   for(const ym of touched)await persist(ym);
   saveSeen(seenList);
@@ -477,6 +483,7 @@ async function importNotif(text){
   render();
   let msg=added?('새 내역 '+added+'건을 저장했어요'):'새로 들어갈 내역이 없어요';
   if(skipped)msg+=' · 이미 가져온 것 '+skipped+'건';
+  if(dup)msg+=' · 같은 날짜·금액이 이미 있는 것 '+dup+'건';
   if(bills)msg+=' · 카드 대금 출금 '+bills+'건 제외';
   if(ignored)msg+=' · 결제가 아닌 알림 '+ignored+'건';
   toast(msg);
