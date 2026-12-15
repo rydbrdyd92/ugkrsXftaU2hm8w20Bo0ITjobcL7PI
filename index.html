@@ -197,7 +197,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-14g';
+const VERSION='2026-12-15a';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -290,14 +290,23 @@ function budgetBar(used,limit){
 const SRCS=['KB카드','우리카드','KB통장','우리통장','현금'];
 /* 어느 카드·통장에서 온 내역인지: 알림을 보낸 앱 이름을 먼저 보고, 모르면 알림 글자로 짐작 */
 function srcOf(app,text){
+  /* 1) 알림 첫머리가 스스로 밝힌 은행·카드([우리은행], KB국민카드****승인 등)
+     2) 알림을 보낸 앱 이름  3) 그래도 모르면 알림 글자로 짐작.
+     이체 상대 은행 이름(예: 우리은행 알림 속 '국민은행 김철수')은 1)에 걸리지 않게 첫머리만 본다 */
   const a=String(app||''),t=String(text||'');
+  const head=t.replace(/^\s*(\[Web발신\]\s*)?/,'').slice(0,24);
+  let m=head.match(/^\[?\s*(KB\s*국민\s*은행|국민은행|KB\s*스타뱅킹|우리은행|우리\s*WON\s*뱅킹)/i);
+  if(m)return (/우리/.test(m[1])?'우리':'KB')+'통장';
+  m=t.match(/(KB\s*국민\s*(카드|체크)|국민\s*(카드|체크)|우리\s*(카드|체크))[^\s]{0,12}\s*(승인|취소)/i);
+  if(m)return (/우리/.test(m[1])?'우리':'KB')+'카드';
   if(/KB\s*Pay|국민카드|KB카드/i.test(a))return 'KB카드';
   if(/우리\s*WON\s*카드|우리카드/i.test(a))return '우리카드';
   if(/스타뱅킹|국민은행|KB\s*은행/i.test(a))return 'KB통장';
   if(/우리은행|WON\s*뱅킹/i.test(a))return '우리통장';
   const kb=/KB|국민/i.test(t),wr=/우리/.test(t);
-  if(/승인|일시불|할부/.test(t)||/카드/.test(t)&&!/대금/.test(t)){if(kb)return 'KB카드';if(wr)return '우리카드'}
-  if(/입금|출금|이체|송금|인출/.test(t)){if(kb)return 'KB통장';if(wr)return '우리통장'}
+  if(kb===wr)return '';
+  if(/승인|일시불|할부/.test(t))return (kb?'KB':'우리')+'카드';
+  if(/입금|출금|이체|송금|인출/.test(t))return (kb?'KB':'우리')+'통장';
   return '';
 }
 function srcLabel(t){
@@ -513,7 +522,15 @@ async function importNotif(text){
     const twin=recent.find(x=>x.t===rec.t&&x.a===rec.a&&x.d===rec.d&&(ts==null||x.ts==null||Math.abs(x.ts-ts)<=3*60000));
     if(twin){
       pair++;
-      if(/승인/.test(txt)&&!twin.card){twin.rec.m=rec.m;twin.rec.c=rec.c;if(rec.s)twin.rec.s=rec.s;twin.card=true;touched.add(ymOf(twin.rec.d))}
+      if(/승인/.test(txt)&&!twin.card){
+        twin.rec.m=rec.m;twin.rec.c=rec.c;
+        /* 같은 은행의 체크카드면 카드로, 다른 은행 통장에서 빠져나간 결제(예: KB Pay를 우리 통장으로 결제)면 통장 표시를 남긴다 */
+        const tb=(twin.rec.s||'').replace(/카드|통장/,''),nb=(rec.s||'').replace(/카드|통장/,'');
+        if(rec.s&&(!twin.rec.s||tb===nb))twin.rec.s=rec.s;
+        twin.card=true;touched.add(ymOf(twin.rec.d))}
+      else if(!/승인/.test(txt)&&twin.card&&rec.s){
+        const tb=(twin.rec.s||'').replace(/카드|통장/,''),nb=rec.s.replace(/카드|통장/,'');
+        if(tb&&nb&&tb!==nb){twin.rec.s=rec.s;touched.add(ymOf(twin.rec.d))}}
       continue;
     }
     const ym=ymOf(rec.d);
