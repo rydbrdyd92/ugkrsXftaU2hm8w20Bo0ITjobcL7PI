@@ -75,6 +75,8 @@ h3{margin:0 0 8px;font-size:15px}
 .brow{display:flex;align-items:center;gap:10px;margin:10px 0}
 .brow span{flex:0 0 92px;font-size:14px}
 .brow input{text-align:right;padding:9px 10px}
+.xbtn{width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--sub);font-size:13px;flex:0 0 auto}
+.fxline{display:flex;justify-content:space-between;width:100%;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);text-align:left}
 .toast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:99px;font-size:14px;z-index:40;max-width:88vw}
 </style>
 </head>
@@ -197,7 +199,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-15b';
+const VERSION='2026-12-15c';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -322,6 +324,84 @@ function srcBadge(t){
   const l=srcLabel(t);if(!l)return null;
   return h('span',{class:'src '+(/^KB/.test(t.s)?'kb':/^우리/.test(t.s)?'wr':'')},l);
 }
+/* ---------- 고정비·자주 나가는 지출 ----------
+   최근 6개월 내역에서 같은 가맹점이 두 달 이상, 달마다 한두 번, 비슷한 금액(±20%, 주거/통신은 ±35%)으로 나가면 고정비로 본다.
+   내역에서 '고정비'로 직접 표시한 가맹점은 늘 포함, 고정비 목록에서 '빼기'를 누른 가맹점은 제외. */
+const FX_MONTHS=6;
+const fxKey=m=>String(m||'').replace(/\(주\)|㈜|주식회사/g,'').replace(/[\s·.\-_/]/g,'').toLowerCase();
+const median=a=>{const b=a.slice().sort((x,y)=>x-y),n=b.length;return n?(n%2?b[(n-1)/2]:(b[n/2-1]+b[n/2])/2):0};
+function fxWindow(ym){const a=[];for(let i=FX_MONTHS-1;i>=0;i--)a.push(shiftYM(ym,-i));return a}
+let fxLoading=false;
+function fxEnsure(ym){
+  const need=fxWindow(ym).filter(x=>!S.months[x]);
+  if(!need.length)return true;
+  if(!fxLoading){fxLoading=true;Promise.all(need.map(loadMonth)).then(()=>{fxLoading=false;render()})}
+  return false;
+}
+function fxAnalyze(ym){
+  const win=fxWindow(ym),hide=new Set(S.settings.fxHide||[]);
+  const g={};
+  win.forEach(mo=>(S.months[mo]||[]).forEach(t=>{
+    if(t.t==='i')return;const k=fxKey(t.m);if(!k)return;
+    const x=g[k]||(g[k]={k,name:t.m,c:t.c,byM:{},all:[],manual:false});
+    (x.byM[mo]=x.byM[mo]||[]).push(t);x.all.push(t);if(t.fx)x.manual=true;
+    if(mo===ym)x.name=t.m;
+  }));
+  const fixed=[],freq=[];
+  Object.values(g).forEach(x=>{
+    const months=Object.keys(x.byM);
+    const perMonth=median(months.map(mo=>x.byM[mo].length));
+    const amts=x.all.map(t=>t.a),md=median(amts);
+    const band=x.c==='주거/통신'?0.35:0.2,steady=amts.every(a=>a>=md*(1-band)&&a<=md*(1+band));
+    const auto=months.length>=2&&perMonth<=2&&steady&&!hide.has(x.k);
+    const cur=x.byM[ym]||[];
+    if(x.manual||auto){
+      const days=x.all.map(t=>+t.d.slice(8,10));
+      fixed.push({k:x.k,name:x.name,c:x.c,amt:Math.round(median(months.map(mo=>x.byM[mo].reduce((s,t)=>s+t.a,0)))),
+        day:Math.round(median(days)),months:months.length,paid:cur.reduce((s,t)=>s+t.a,0),paidDay:cur.length?cur.map(t=>t.d).sort()[0]:'',manual:x.manual});
+    }else if(cur.length>=3){
+      freq.push({k:x.k,name:x.name,c:x.c,n:cur.length,sum:cur.reduce((s,t)=>s+t.a,0)});
+    }
+  });
+  fixed.sort((a,b)=>a.day-b.day||b.amt-a.amt);
+  freq.sort((a,b)=>b.n-a.n||b.sum-a.sum);
+  const paid=fixed.filter(f=>f.paid>0),todo=fixed.filter(f=>!f.paid);
+  return {fixed,freq:freq.slice(0,5),total:fixed.reduce((s,f)=>s+(f.paid||f.amt),0),
+    paidSum:paid.reduce((s,f)=>s+f.paid,0),todoSum:todo.reduce((s,f)=>s+f.amt,0),todoN:todo.length};
+}
+async function fxHideKey(k){
+  const a=S.settings.fxHide=(S.settings.fxHide||[]).filter(x=>x!==k);a.push(k);
+  render();await saveSettings();toast('고정비 목록에서 뺐어요. 설정에서 되돌릴 수 있어요.');
+}
+async function fxResetHide(){S.settings.fxHide=[];render();await saveSettings();toast('뺀 가맹점을 다시 보여 줘요')}
+function viewFixed(ym){
+  const out=[];
+  if(!fxEnsure(ym)){out.push(h('div',{class:'card'},h('div',{class:'sub'},'지난 달 내역을 불러오는 중…')));return out}
+  const r=fxAnalyze(ym);
+  const isNow=ym===todayStr().slice(0,7);
+  const card=h('div',{class:'card'},h('h3',null,'📌 고정비 (매달 나가는 지출)'));
+  if(!r.fixed.length){
+    card.append(h('div',{class:'sub'},'아직 찾은 고정비가 없어요. 같은 곳에 두 달 이상 비슷한 금액이 나가면 여기에 모여요. 내역을 눌러 \'고정비\'로 직접 표시할 수도 있어요.'));
+  }else{
+    card.append(h('div',{class:'sum',style:'margin:4px 0 6px'},
+      h('div',null,h('small',null,'한 달 고정비'),h('b',null,won(r.total))),
+      h('div',null,h('small',null,'나간 것'),h('b',{class:'exp'},won(r.paidSum))),
+      h('div',null,h('small',null,isNow?'남은 예정':'안 나간 것'),h('b',null,won(r.todoSum)))));
+    r.fixed.forEach(f=>card.append(h('div',{class:'row'},
+      h('div',{class:'l'},h('b',null,f.name),h('small',null,
+        f.paid?('✓ '+(+f.paidDay.slice(5,7))+'/'+(+f.paidDay.slice(8,10))+' 나감'):('보통 '+f.day+'일쯤'),
+        ' · '+(f.manual?'직접 표시':f.months+'개월째'))),
+      h('div',{style:'display:flex;align-items:center;gap:8px'},
+        h('div',{class:'r '+(f.paid?'exp':'')},won(f.paid||f.amt)),
+        f.manual?null:h('button',{class:'xbtn','aria-label':f.name+' 고정비에서 빼기',onclick:()=>fxHideKey(f.k)},'✕')))));
+  }
+  out.push(card);
+  if(r.freq.length){
+    out.push(h('div',{class:'card'},h('h3',null,'🔁 자주 나가는 곳 (이번 달)'),r.freq.map(f=>
+      h('div',{class:'row'},h('div',{class:'l'},h('b',null,f.name),h('small',null,f.n+'번 · '+f.c)),h('div',{class:'r exp'},won(f.sum))))));
+  }
+  return out;
+}
 function viewList(){
   const {e,i}=totals(S.ym);
   const out=[];
@@ -336,6 +416,11 @@ function viewList(){
     sum.append(h('div',{class:'sub',style:'margin-top:12px;display:flex;justify-content:space-between'},
       h('span',null,'월 예산 '+won(b)),
       h('span',{class:left<0?'exp':''},left>=0?won(left)+' 남음':won(-left)+' 초과')),budgetBar(e,b));
+  }
+  if(S.ym===todayStr().slice(0,7)&&fxEnsure(S.ym)){
+    const r=fxAnalyze(S.ym);
+    if(r.todoN)sum.append(h('button',{class:'sub fxline',onclick:()=>{S.tab='stats';render();window.scrollTo(0,0)}},
+      h('span',null,'📌 아직 안 나간 고정비 '+r.todoN+'건'),h('span',null,'약 '+won(r.todoSum)+' ›')));
   }
   out.push(sum);
   out.push(h('button',{class:'btn sec',style:'margin-top:0',onclick:()=>notifFile.click()},'📥 알림 가져오기'));
@@ -360,6 +445,7 @@ function viewStats(){
   const out=[];
   const cats=Object.keys(byCat).sort((a,b)=>byCat[b]-byCat[a]);
   const days=new Date(+S.ym.slice(0,4),+S.ym.slice(5,7),0).getDate();
+  out.push(...viewFixed(S.ym));
   const card=h('div',{class:'card'},h('h3',null,'카테고리별 지출'));
   if(!cats.length)card.append(h('div',{class:'empty'},'이 달의 지출이 없어요.'));
   cats.forEach(c=>{
@@ -425,6 +511,10 @@ function viewSettings(){
   out.push(h('div',{class:'card'},h('h3',null,'지난 거래내역 파일 가져오기'),
     h('div',{class:'sub'},'은행이나 카드사에서 내려받은 거래내역 파일(CSV, 엑셀)을 골라 주세요. 파일은 이 폰 안에서만 읽고 어디로도 보내지 않아요. 날짜·금액·내용 칸을 찾아 미리 보여 드리고, 확인한 뒤에 저장해요.'),
     h('button',{class:'btn sec',onclick:()=>histFile.click()},'📂 거래내역 파일 고르기')));
+  {const n=(S.settings.fxHide||[]).length;
+   out.push(h('div',{class:'card'},h('h3',null,'고정비'),
+    h('div',{class:'sub'},'통계 탭에서 같은 곳에 두 달 이상 비슷한 금액이 나간 지출을 고정비로 모아 보여 줘요. '+(n?'고정비 목록에서 뺀 가맹점이 '+n+'곳 있어요.':'목록에서 ✕로 뺀 가맹점은 여기서 되돌릴 수 있어요.')),
+    n?h('button',{class:'btn sec',onclick:fxResetHide},'뺀 가맹점 다시 보이기'):null));}
   out.push(h('div',{class:'sub',style:'text-align:center'},'앱 버전 '+VERSION));
   const imp=h('textarea',{placeholder:'백업 JSON을 여기에 붙여넣기',id:'impText'});
   const file=h('input',{type:'file',accept:'.json,application/json',style:'display:none',onchange:async ev=>{
@@ -847,20 +937,20 @@ async function doImport(text){
     const map=new Map(S.months[ym].map(t=>[t.id,t]));
     for(const t of j.months[ym]){
       if(t&&typeof t.id==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(t.d)&&Number.isFinite(t.a)&&t.a>0){
-        {const r={id:t.id,d:t.d,t:t.t==='i'?'i':'e',a:Math.round(t.a),c:String(t.c||'').slice(0,20),m:String(t.m||'').slice(0,60)};if(SRCS.includes(t.s))r.s=t.s;map.set(t.id,r)}n++;
+        {const r={id:t.id,d:t.d,t:t.t==='i'?'i':'e',a:Math.round(t.a),c:String(t.c||'').slice(0,20),m:String(t.m||'').slice(0,60)};if(SRCS.includes(t.s))r.s=t.s;if(t.fx===true&&r.t==='e')r.fx=true;map.set(t.id,r)}n++;
       }
     }
     S.months[ym]=[...map.values()];
     await persist(ym);
   }
-  if(j.settings&&j.settings.budget){S.settings=j.settings;await saveSettings()}
+  if(j.settings&&j.settings.budget){S.settings={budget:j.settings.budget,fxHide:Array.isArray(j.settings.fxHide)?j.settings.fxHide.filter(x=>typeof x==='string').slice(0,200):[]};await saveSettings()}
   await loadMonth(S.ym);render();toast(n+'건을 가져왔어요');
 }
 
 /* ---------- sheet ---------- */
 function openSheet(tx,prefill){
   confirmDel=false;showPaste=false;pasteText='';
-  F=tx?{id:tx.id,t:tx.t,a:String(tx.a),m:tx.m,c:tx.c,d:tx.d,s:tx.s||''}:Object.assign({id:null,t:'e',a:'',m:'',c:'',d:todayStr(),s:''},prefill||{});
+  F=tx?{id:tx.id,t:tx.t,a:String(tx.a),m:tx.m,c:tx.c,d:tx.d,s:tx.s||'',fx:!!tx.fx}:Object.assign({id:null,t:'e',a:'',m:'',c:'',d:todayStr(),s:'',fx:false},prefill||{});
   drawSheet();$('#shade').hidden=false;$('#sheet').hidden=false;
 }
 function closeSheet(){$('#shade').hidden=true;$('#sheet').hidden=true;F=null}
@@ -887,6 +977,8 @@ function drawSheet(){
     h('label',null,'카드·통장'),
     h('div',{class:'chips'},SRCS.map(x=>h('button',{class:'chip'+(F.s===x?' on':''),onclick:()=>{F.s=F.s===x?'':x;drawSheet()}},x)))
   ];
+  if(F.t==='e')kids.push(h('label',null,'고정비'),h('div',{class:'chips'},
+    h('button',{class:'chip'+(F.fx?' on':''),onclick:()=>{F.fx=!F.fx;drawSheet()}},'📌 매달 나가는 고정비')));
   if(!F.id){
     kids.push(h('button',{class:'btn sec',onclick:()=>{showPaste=!showPaste;drawSheet()}},showPaste?'붙여넣기 닫기':'알림·문자 붙여넣어 채우기'));
     if(showPaste){
@@ -909,6 +1001,7 @@ async function saveTx(){
   const m=(F.m||'').trim();
   const rec={id:F.id||uid(),d:F.d,t:F.t,a,c:F.c||(F.t==='i'?'기타수입':(catGuess(m)||'경조/기타')),m};
   if(F.s)rec.s=F.s;
+  if(F.fx&&rec.t==='e')rec.fx=true;
   const nym=ymOf(rec.d);
   await loadMonth(nym);
   const touched=new Set([nym]);
@@ -945,7 +1038,7 @@ $('#shade').onclick=closeSheet;
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   try{if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')}catch(e){}
   await Store.init();
-  try{const s=await Store.get('settings');if(s&&s.budget)S.settings={budget:{total:s.budget.total||0,cats:s.budget.cats||{}}}}catch(e){}
+  try{const s=await Store.get('settings');if(s&&s.budget)S.settings={budget:{total:s.budget.total||0,cats:s.budget.cats||{}},fxHide:Array.isArray(s.fxHide)?s.fxHide.filter(x=>typeof x==='string').slice(0,200):[]}}catch(e){}
   await loadMonth(S.ym);
   render();
   /* 직접 호스팅할 때 단축어에서 열기: ?text=알림문구 또는 ?a=금액&m=가맹점&t=e|i */
