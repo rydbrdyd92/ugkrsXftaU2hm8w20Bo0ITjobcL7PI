@@ -206,7 +206,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-15d';
+const VERSION='2026-12-15e';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -364,7 +364,8 @@ function fxAnalyze(ym){
     const cur=x.byM[ym]||[];
     if(x.manual||auto){
       const days=x.all.map(t=>+t.d.slice(8,10));
-      fixed.push({k:x.k,name:x.name,c:x.c,amt:Math.round(median(months.map(mo=>x.byM[mo].reduce((s,t)=>s+t.a,0)))),
+      const mons=months.map(mo=>x.byM[mo].reduce((s,t)=>s+t.a,0));
+      fixed.push({k:x.k,name:x.name,c:x.c,amt:Math.round(median(mons)),lo:Math.min(...mons),hi:Math.max(...mons),
         day:Math.round(median(days)),months:months.length,paid:cur.reduce((s,t)=>s+t.a,0),paidDay:cur.length?cur.map(t=>t.d).sort()[0]:'',manual:x.manual});
     }else if(cur.length>=3){
       freq.push({k:x.k,name:x.name,c:x.c,n:cur.length,sum:cur.reduce((s,t)=>s+t.a,0)});
@@ -381,6 +382,7 @@ async function fxHideKey(k){
   render();await saveSettings();toast('고정비 목록에서 뺐어요. 설정에서 되돌릴 수 있어요.');
 }
 async function fxResetHide(){S.settings.fxHide=[];render();await saveSettings();toast('뺀 가맹점을 다시 보여 줘요')}
+const manW=n=>n>=10000?(Math.round(n/1000)/10).toLocaleString('ko-KR')+'만원':Math.round(n).toLocaleString('ko-KR')+'원';
 function viewFixed(ym){
   const out=[];
   if(!fxEnsure(ym)){out.push(h('div',{class:'card'},h('div',{class:'sub'},'지난 달 내역을 불러오는 중…')));return out}
@@ -397,7 +399,8 @@ function viewFixed(ym){
     r.fixed.forEach(f=>card.append(h('div',{class:'row'},
       h('div',{class:'l'},h('b',null,f.name),h('small',null,
         f.paid?('✓ '+(+f.paidDay.slice(5,7))+'/'+(+f.paidDay.slice(8,10))+' 나감'):('보통 '+f.day+'일쯤'),
-        ' · '+(f.manual?'직접 표시':f.months+'개월째'))),
+        ' · '+(f.months<2?'금액은 다음 달부터 비교':f.lo===f.hi?'매달 같은 금액':'월 '+(f.lo>=10000?(Math.round(f.lo/1000)/10)+'~'+manW(f.hi):manW(f.lo)+'~'+manW(f.hi))),
+        f.manual?' · 직접 표시':'')),
       h('div',{style:'display:flex;align-items:center;gap:8px'},
         h('div',{class:'r '+(f.paid?'exp':'')},won(f.paid||f.amt)),
         f.manual?null:h('button',{class:'xbtn','aria-label':f.name+' 고정비에서 빼기',onclick:()=>fxHideKey(f.k)},'✕')))));
@@ -421,7 +424,9 @@ function viewList(){
   {const pym=shiftYM(S.ym,-1);
    if(S.months[pym]&&monthTx(pym).some(t=>t.t!=='i')){
      const day=isNow?+todayStr().slice(8,10):31,pe=spentUntil(pym,day),d=e-pe;
-     if(d!==0)sum.append(h('div',{class:'cmp '+(d<0?'down':'up')},(isNow?'지난달 이맘때보다 ':'지난달보다 ')+won(Math.abs(d))+(d<0?' 덜 썼어요':' 더 썼어요')));
+     sum.append(h('div',{class:'cmp '+(d<0?'down':d>0?'up':'')},(isNow?'지난달 이맘때보다 ':'지난달보다 ')+(d===0?'똑같이 썼어요':won(Math.abs(d))+(d<0?' 덜 썼어요':' 더 썼어요'))));
+   }else if(S.months[pym]){
+     sum.append(h('div',{class:'cmp',style:'color:var(--sub);font-weight:500'},'지난달 기록이 없어서 비교는 다음 달부터 보여요'));
    }}
   if(b>0){
     const left=b-e,pct=Math.round(e/b*100);
