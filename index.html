@@ -12,8 +12,8 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <style>
-:root{--bg:#f4f5f7;--card:#fff;--ink:#1b1d21;--sub:#6b7280;--line:#e5e7eb;--acc:#2f6bff;--acc-ink:#fff;--exp:#e5484d;--inc:#2f6bff;--ok:#16a34a;--warn:#d97706;--chip:#eef1f6}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--ink:#eceef2;--sub:#98a1b0;--line:#272b33;--acc:#6b95ff;--acc-ink:#0b1020;--exp:#ff7b80;--inc:#7aa2ff;--chip:#232831}}
+:root{--bg:#f2f3f5;--card:#fff;--ink:#191b1f;--sub:#6b7280;--line:#e8e9ec;--acc:#191b1f;--acc-ink:#fff;--exp:#e5484d;--inc:#2f6bff;--ok:#16a34a;--warn:#d97706;--chip:#eef1f6}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--ink:#eceef2;--sub:#98a1b0;--line:#272b33;--acc:#eceef2;--acc-ink:#111317;--exp:#ff7b80;--inc:#7aa2ff;--chip:#232831}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif}
 body{padding-bottom:calc(76px + env(safe-area-inset-bottom))}
@@ -25,7 +25,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 .pill{font-size:12px;padding:4px 9px;border-radius:99px;background:var(--chip);color:var(--sub);white-space:nowrap}
 .pill.ok{color:var(--ok)} .pill.warn{color:var(--warn)}
 main{padding:4px 16px 16px;max-width:560px;margin:0 auto}
-.card{background:var(--card);border-radius:16px;padding:14px 16px;margin:10px 0;box-shadow:0 1px 0 var(--line)}
+.card{background:var(--card);border-radius:20px;padding:16px 18px;margin:10px 0}
 .sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
 .sum small{display:block;color:var(--sub);font-size:12px}
 .sum b{font-size:16px;font-variant-numeric:tabular-nums}
@@ -77,6 +77,13 @@ h3{margin:0 0 8px;font-size:15px}
 .brow input{text-align:right;padding:9px 10px}
 .xbtn{width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--sub);font-size:13px;flex:0 0 auto}
 .fxline{display:flex;justify-content:space-between;width:100%;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);text-align:left}
+.hero small{display:block;color:var(--sub);font-size:14px}
+.hero .big{font-size:34px;font-weight:800;letter-spacing:-.5px;line-height:1.2;margin:2px 0 4px;font-variant-numeric:tabular-nums}
+.hero .cmp{font-size:13px;font-weight:600}
+.hero .cmp.down{color:var(--ok)} .hero .cmp.up{color:var(--exp)}
+.hero .meta{display:flex;justify-content:space-between;font-size:13px;color:var(--sub);margin-top:12px}
+.lw{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.cic{width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;flex:0 0 auto;background:var(--chip)}
 .toast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:99px;font-size:14px;z-index:40;max-width:88vw}
 </style>
 </head>
@@ -199,7 +206,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-15c';
+const VERSION='2026-12-15d';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -402,22 +409,28 @@ function viewFixed(ym){
   }
   return out;
 }
+const CAT_IC={'식비':['🍚','255,140,60'],'카페/간식':['☕','170,110,60'],'교통':['🚌','47,107,255'],'쇼핑':['🛍️','230,80,150'],'생활':['🛒','30,170,110'],'주거/통신':['🏠','120,90,220'],'의료':['💊','230,70,80'],'문화/여가':['🎬','240,170,20'],'경조/기타':['🎁','120,130,145'],'급여':['💰','47,107,255'],'용돈':['💵','30,170,110'],'기타수입':['➕','47,107,255']};
+function catIcon(c){const x=CAT_IC[c]||['•','120,130,145'];return h('span',{class:'cic',style:'background:rgba('+x[1]+',.16)'},x[0])}
+function spentUntil(ym,day){return monthTx(ym).reduce((s,t)=>s+(t.t!=='i'&&+t.d.slice(8,10)<=day?t.a:0),0)}
 function viewList(){
   const {e,i}=totals(S.ym);
   const out=[];
   const b=S.settings.budget.total;
-  const sum=h('div',{class:'card'},
-    h('div',{class:'sum'},
-      h('div',null,h('small',null,'지출'),h('b',{class:'exp'},won(e))),
-      h('div',null,h('small',null,'수입'),h('b',{class:'inc'},won(i))),
-      h('div',null,h('small',null,'합계'),h('b',null,(i-e<0?'-':'')+won(Math.abs(i-e))))));
+  const isNow=S.ym===todayStr().slice(0,7);
+  const sum=h('div',{class:'card hero'},h('small',null,(+S.ym.slice(5,7))+'월에 쓴 돈'),h('div',{class:'big'},won(e)));
+  {const pym=shiftYM(S.ym,-1);
+   if(S.months[pym]&&monthTx(pym).some(t=>t.t!=='i')){
+     const day=isNow?+todayStr().slice(8,10):31,pe=spentUntil(pym,day),d=e-pe;
+     if(d!==0)sum.append(h('div',{class:'cmp '+(d<0?'down':'up')},(isNow?'지난달 이맘때보다 ':'지난달보다 ')+won(Math.abs(d))+(d<0?' 덜 썼어요':' 더 썼어요')));
+   }}
   if(b>0){
-    const left=b-e;
-    sum.append(h('div',{class:'sub',style:'margin-top:12px;display:flex;justify-content:space-between'},
-      h('span',null,'월 예산 '+won(b)),
-      h('span',{class:left<0?'exp':''},left>=0?won(left)+' 남음':won(-left)+' 초과')),budgetBar(e,b));
+    const left=b-e,pct=Math.round(e/b*100);
+    sum.append(budgetBar(e,b),h('div',{class:'meta',style:'margin-top:6px'},
+      h('span',null,'예산 '+won(b)+' 중 '+pct+'%'),
+      h('span',{class:left<0?'exp':''},left>=0?won(left)+' 남음':won(-left)+' 초과')));
   }
-  if(S.ym===todayStr().slice(0,7)&&fxEnsure(S.ym)){
+  sum.append(h('div',{class:'meta'},h('span',null,'수입 ',h('b',{class:'inc'},won(i))),h('span',null,'합계 '+(i-e<0?'-':'+')+won(Math.abs(i-e)))));
+  if(fxEnsure(S.ym)&&isNow){
     const r=fxAnalyze(S.ym);
     if(r.todoN)sum.append(h('button',{class:'sub fxline',onclick:()=>{S.tab='stats';render();window.scrollTo(0,0)}},
       h('span',null,'📌 아직 안 나간 고정비 '+r.todoN+'건'),h('span',null,'약 '+won(r.todoSum)+' ›')));
@@ -435,7 +448,7 @@ function viewList(){
     out.push(h('div',{class:'day'},h('span',null,(+d.slice(5,7))+'월 '+(+d.slice(8,10))+'일 ('+WD[dt.getDay()]+')'),h('span',null,(net<0?'-':'+')+won(Math.abs(net)))));
     out.push(h('div',{class:'card',style:'padding:2px 16px;margin-top:0'},list.map(t=>
       h('button',{class:'row',onclick:()=>openSheet(t)},
-        h('div',{class:'l'},h('b',null,t.m||t.c),h('small',null,t.c,srcBadge(t))),
+        h('div',{class:'lw'},catIcon(t.c),h('div',{class:'l'},h('b',null,t.m||t.c),h('small',null,t.c,srcBadge(t)))),
         h('div',{class:'r '+(t.t==='i'?'inc':'')},(t.t==='i'?'+':'-')+won(t.a))))));
   });
   return out;
