@@ -208,7 +208,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-15g';
+const VERSION='2026-12-20a';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -464,12 +464,50 @@ function viewList(){
   });
   return out;
 }
+/* 카드·이체별 지출: 어느 카드로 얼마, 통장 이체로 얼마 */
+const srcOpen=new Set();
+function viewBySrc(ym){
+  const list=monthTx(ym).filter(t=>t.t!=='i'&&!NOSUM.has(t.c));
+  const card=h('div',{class:'card'},h('h3',null,'💳 카드·이체별 지출'));
+  if(!list.length){card.append(h('div',{class:'empty'},'이 달의 지출이 없어요.'));return [card]}
+  const g={};let e=0,cardSum=0,bankSum=0,etc=0;
+  for(const t of list){const k=t.s||'';(g[k]=g[k]||[]).push(t);e+=t.a;
+    if(/카드$/.test(k))cardSum+=t.a;else if(/통장$/.test(k))bankSum+=t.a;else etc+=t.a}
+  card.append(h('div',{class:'sum',style:'margin:4px 0 6px'},
+    h('div',null,h('small',null,'카드'),h('b',null,won(cardSum))),
+    h('div',null,h('small',null,'통장 이체'),h('b',null,won(bankSum))),
+    h('div',null,h('small',null,'현금·표시 없음'),h('b',null,won(etc)))));
+  const order=SRCS.concat(Object.keys(g).filter(k=>k&&!SRCS.includes(k)).sort(),['']);
+  for(const k of order){
+    const ts=g[k];if(!ts)continue;
+    const sum=ts.reduce((a,t)=>a+t.a,0),pct=e?Math.round(sum/e*100):0;
+    const name=!k?'표시 없음':/통장$/.test(k)?k+' 이체':k;
+    const open=srcOpen.has(ym+'|'+k);
+    card.append(h('button',{class:'row',style:'display:block;border-bottom:0;padding:10px 0 4px',onclick:()=>{const q=ym+'|'+k;if(srcOpen.has(q))srcOpen.delete(q);else srcOpen.add(q);render()}},
+      h('div',{style:'display:flex;justify-content:space-between;gap:12px;font-size:14px'},
+        h('span',null,h('span',{class:'src '+(/^KB/.test(k)?'kb':/^우리/.test(k)?'wr':''),style:'margin:0 6px 0 0'},name),ts.length+'건 · '+pct+'% '+(open?'▴':'▾')),
+        h('b',null,won(sum))),
+      h('div',{class:'bar'},h('i',{style:'width:'+pct+'%'}))));
+    if(open){
+      const box=h('div',{style:'margin:2px 0 6px;padding-left:4px'});
+      ts.slice().sort((a,b)=>b.d<a.d?-1:b.d>a.d?1:b.a-a.a).forEach(t=>box.append(
+        h('button',{class:'row',style:'padding:8px 0',onclick:()=>openSheet(t)},
+          h('div',{class:'l'},h('b',{style:'font-weight:500;font-size:14px'},t.m||t.c),h('small',null,t.d.slice(5).replace('-','/')+' · '+t.c)),
+          h('div',{class:'r exp',style:'font-size:14px'},won(t.a)))));
+      card.append(box);
+    }
+  }
+  if(g[''])card.append(h('div',{class:'sub',style:'margin-top:10px'},'표시 없는 내역은 눌러서 \'카드·통장\'을 골라 주면 제자리로 가요.'));
+  else card.append(h('div',{class:'sub',style:'margin-top:10px'},'항목을 누르면 그 카드·통장의 내역이 펼쳐져요.'));
+  return [card];
+}
 function viewStats(){
   const {e,i,byCat}=totals(S.ym);
   const out=[];
   const cats=Object.keys(byCat).sort((a,b)=>byCat[b]-byCat[a]);
   const days=new Date(+S.ym.slice(0,4),+S.ym.slice(5,7),0).getDate();
   out.push(...viewFixed(S.ym));
+  out.push(...viewBySrc(S.ym));
   const card=h('div',{class:'card'},h('h3',null,'카테고리별 지출'));
   if(!cats.length)card.append(h('div',{class:'empty'},'이 달의 지출이 없어요.'));
   cats.forEach(c=>{
