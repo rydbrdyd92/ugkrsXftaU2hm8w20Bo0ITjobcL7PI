@@ -208,7 +208,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-20a';
+const VERSION='2026-12-21a';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -323,6 +323,104 @@ function srcOf(app,text){
   if(/승인|일시불|할부/.test(t))return (kb?'KB':'우리')+'카드';
   if(/입금|출금|이체|송금|인출/.test(t))return (kb?'KB':'우리')+'통장';
   return '';
+}
+/* 알림 속 카드 뒷자리: KB국민카드1234승인, 우리카드(5678)승인 → '1234' / '5678'. ****로 가려져 있으면 없음 */
+function cardNo(text){
+  const m=String(text||'').match(/(?:카드|체크|우리)\s*\(?\s*(\d{3,4})\s*\)?[^\n\d]{0,6}?(?:승인|취소)/);
+  return m?m[1]:'';
+}
+/* ---------- 내 카드: 전월실적·혜택 메모 ---------- */
+const myCards=()=>S.settings.myCards||[];
+function cleanMyCards(a){
+  return Array.isArray(a)?a.filter(c=>c&&typeof c.name==='string').slice(0,20).map(c=>({
+    id:typeof c.id==='string'?c.id.slice(0,20):uid(),
+    brand:c.brand==='우리카드'?'우리카드':'KB카드',
+    name:c.name.trim().slice(0,20)||'내 카드',
+    no:String(c.no||'').replace(/\D/g,'').slice(-4),
+    goal:Math.max(0,Math.round(+c.goal||0)),
+    memo:typeof c.memo==='string'?c.memo.slice(0,500):''})):[];
+}
+/* 이 내역이 어느 등록 카드 것인지: 직접 고른 카드 → 같은 뒷자리 → 그 카드사에 카드가 하나뿐이면 그 카드 → 뒷자리 없는 카드 */
+function cardOf(t){
+  if(t.t!=='e'||!t.s||!/카드$/.test(t.s))return null;
+  const cands=myCards().filter(c=>c.brand===t.s);if(!cands.length)return null;
+  if(t.cid){const c=cands.find(x=>x.id===t.cid);if(c)return c}
+  if(t.n){const c=cands.find(x=>x.no&&x.no===t.n);if(c)return c}
+  if(cands.length===1)return cands[0];
+  const nn=cands.filter(x=>!x.no);return nn.length===1?nn[0]:null;
+}
+function cardSpent(ym,c){
+  let a=0,k=0;
+  for(const t of monthTx(ym))if(!NOSUM.has(t.c)&&!t.nx&&cardOf(t)===c){a+=t.a;k++}
+  return {a,k};
+}
+function viewMyCards(ym){
+  const cs=myCards();
+  const card=h('div',{class:'card'},h('h3',null,'🎯 카드 실적·혜택'));
+  if(!cs.length){
+    card.append(h('div',{class:'sub'},'설정 탭의 \'내 카드\'에 카드를 등록하면, 이번 달 전월실적을 얼마나 채웠는지와 적어 둔 혜택이 여기 보여요.'),
+      h('button',{class:'btn sec',onclick:()=>{S.tab='set';render();window.scrollTo(0,0)}},'카드 등록하러 가기'));
+    return [card];
+  }
+  const mm=+ym.slice(5,7),next=mm===12?1:mm+1,pym=shiftYM(ym,-1);
+  cs.forEach((c,i)=>{
+    const {a,k}=cardSpent(ym,c);
+    const box=h('div',{style:'padding:12px 0;'+(i?'border-top:1px solid var(--line)':'')});
+    box.append(h('div',{style:'display:flex;justify-content:space-between;gap:12px;font-size:15px'},
+      h('span',null,h('span',{class:'src '+(c.brand==='KB카드'?'kb':'wr'),style:'margin:0 6px 0 0'},c.brand),h('b',null,c.name),c.no?h('small',{class:'sub'},' ·'+c.no):null),
+      h('b',null,won(a))));
+    if(c.goal>0){
+      const r=a/c.goal;
+      box.append(h('div',{class:'bar'},h('i',{style:'width:'+Math.min(100,Math.round(r*100))+'%'})));
+      box.append(h('div',{class:'sub',style:'margin-top:6px'},r>=1
+        ?'✓ '+mm+'월 실적 '+won(c.goal)+'을 채웠어요. '+next+'월에 혜택을 받을 수 있어요.'
+        :mm+'월 실적 '+won(c.goal)+'까지 '+won(c.goal-a)+' 남았어요 ('+k+'건, '+Math.round(r*100)+'%).'));
+      if(S.months[pym]){const p=cardSpent(pym,c).a;
+        box.append(h('div',{class:'sub'},'지난달 '+won(p)+' 사용 · 이번 달 혜택 '+(p>=c.goal?'조건 채움':'조건 못 채움')))}
+    }else box.append(h('div',{class:'sub',style:'margin-top:4px'},'이번 달 '+k+'건 · 실적 기준 금액을 적으면 남은 금액을 알려 드려요.'));
+    if(c.memo)box.append(h('div',{style:'margin-top:8px;padding:10px 12px;border-radius:12px;background:var(--chip);font-size:13px;white-space:pre-wrap;line-height:1.5'},c.memo));
+    card.append(box);
+  });
+  {const brands=new Set(cs.map(c=>c.brand));
+   const un=monthTx(ym).filter(t=>t.t==='e'&&!NOSUM.has(t.c)&&brands.has(t.s)&&!cardOf(t));
+   if(un.length)card.append(h('div',{class:'sub',style:'margin-top:6px;color:var(--warn)'},'어느 카드인지 모르는 카드 내역이 '+un.length+'건('+won(un.reduce((x,t)=>x+t.a,0))+') 있어요. 내역을 눌러 카드를 골라 주면 실적에 들어가요.'))}
+  card.append(h('div',{class:'sub',style:'margin-top:6px'},'카드사마다 관리비·세금·상품권 같은 실적 제외 항목이 있어요. 그런 내역은 눌러서 \'실적에서 빼기\'를 켜 주세요.'));
+  return [card];
+}
+let cardEdit=null;
+function viewCardSettings(){
+  const cs=S.settings.myCards=S.settings.myCards||[];
+  const ed=cardEdit;
+  const card=h('div',{class:'card'},h('h3',null,'내 카드'),
+    h('div',{class:'sub'},'카드마다 전월실적(혜택을 받으려면 한 달에 써야 하는 금액)과 혜택을 적어 두면 통계 탭에서 얼마나 채웠는지 보여 줘요. 이 폰에만 저장돼요.'));
+  cs.forEach(c=>card.append(h('div',{class:'row'},
+    h('button',{class:'l',style:'flex:1;text-align:left',onclick:()=>{cardEdit=Object.assign({},c,{goal:c.goal?String(c.goal):''});render()}},
+      h('b',null,c.brand+' · '+c.name+(c.no?' ·'+c.no:'')),h('small',null,(c.goal?'실적 '+won(c.goal):'실적 기준 없음')+' · 눌러서 고치기')),
+    h('button',{class:'chip',onclick:async()=>{if(!confirm(c.name+' 카드를 지울까요? 내역은 그대로 있어요.'))return;
+      S.settings.myCards=cs.filter(x=>x!==c);if(cardEdit&&cardEdit.id===c.id)cardEdit=null;render();await saveSettings()}},'✕'))));
+  if(!ed){card.append(h('button',{class:'btn sec',onclick:()=>{cardEdit={id:null,brand:'KB카드',name:'',no:'',goal:'',memo:''};render()}},'+ 카드 등록'));return card}
+  const name=h('input',{placeholder:'예: KB 노리2 체크',maxlength:20,value:ed.name});
+  name.addEventListener('input',()=>ed.name=name.value);
+  const no=h('input',{placeholder:'예: 1234 (알림에 나오는 뒷자리, 몰라도 돼요)',inputmode:'numeric',maxlength:4,value:ed.no});
+  no.addEventListener('input',()=>ed.no=no.value.replace(/\D/g,''));
+  const goal=numInput(ed.goal,n=>ed.goal=n?String(n):'');
+  goal.addEventListener('input',()=>ed.goal=goal.value.replace(/\D/g,''));
+  const memo=h('textarea',{placeholder:'예: 카페·편의점 10% 할인(월 1만원까지), 대중교통 5%',maxlength:500});memo.value=ed.memo||'';
+  memo.addEventListener('input',()=>ed.memo=memo.value);
+  card.append(h('div',{class:'seg',style:'margin-top:12px'},
+      h('button',{class:ed.brand==='KB카드'?'on':'',onclick:()=>{ed.brand='KB카드';render()}},'KB국민카드'),
+      h('button',{class:ed.brand==='우리카드'?'on':'',onclick:()=>{ed.brand='우리카드';render()}},'우리카드')),
+    h('label',null,'카드 이름'),name,
+    h('label',null,'카드 뒷자리 (선택)'),no,
+    h('label',null,'전월실적 기준 금액 (한 달)'),goal,
+    h('label',null,'혜택 메모'),memo,
+    h('button',{class:'btn',onclick:async()=>{
+      const n=(ed.name||'').trim();if(!n){toast('카드 이름을 적어 주세요');return}
+      const rec=cleanMyCards([{id:ed.id||uid(),brand:ed.brand,name:n,no:ed.no,goal:+String(ed.goal||'').replace(/\D/g,'')||0,memo:ed.memo||''}])[0];
+      const i=cs.findIndex(x=>x.id===rec.id);if(i>=0)cs[i]=rec;else cs.push(rec);
+      cardEdit=null;render();await saveSettings();toast(rec.name+' 카드를 저장했어요')}},ed.id?'고친 내용 저장':'카드 저장'),
+    h('button',{class:'btn sec',onclick:()=>{cardEdit=null;render()}},'취소'));
+  return card;
 }
 function srcLabel(t){
   if(!t.s)return '';
@@ -508,6 +606,7 @@ function viewStats(){
   const days=new Date(+S.ym.slice(0,4),+S.ym.slice(5,7),0).getDate();
   out.push(...viewFixed(S.ym));
   out.push(...viewBySrc(S.ym));
+  out.push(...viewMyCards(S.ym));
   const card=h('div',{class:'card'},h('h3',null,'카테고리별 지출'));
   if(!cats.length)card.append(h('div',{class:'empty'},'이 달의 지출이 없어요.'));
   cats.forEach(c=>{
@@ -591,7 +690,7 @@ function viewSettings(){
       ?'내 Claude 계정의 비공개 저장소에 저장돼요. 같은 계정으로 열면 다른 기기에서도 보이고, 다른 사람은 볼 수 없어요.'
       :'이 폰(이 앱)에만 저장돼요. 서버로 전송되지 않아요. 앱을 삭제하거나 폰을 초기화하면 사라지니 주기적으로 백업하세요.')));
   out.push(h('div',{class:'card'},h('h3',null,'알림 가져오기'),
-    h('div',{class:'sub'},'단축어가 쌓아 둔 가계부_알림.txt 파일을 내역 탭의 [알림 가져오기]로 고르면, 아직 안 들어간 알림만 저장돼요. 같은 파일을 여러 번 골라도 중복되지 않아요. 은행 입출금 알림도 함께 들어가고, 통장에서 카드 대금이 빠져나가는 출금은 카드 결제와 겹치지 않게 빼요.'),
+    h('div',{class:'sub'},'단축어가 쌓아 둔 가계부_알림.txt 파일을 내역 탭의 [알림 가져오기]로 고르면, 아직 안 들어간 알림만 저장돼요. 같은 파일을 여러 번 골라도 중복되지 않아요. 은행 입출금 알림도 함께 들어가고, 통장에서 카드 대금이 빠져나가는 출금은 카드값으로 기록하고 합계에서는 빼요.'),
     h('button',{class:'btn sec',onclick:()=>{
       if(!confirm('가져온 알림 기록을 지울까요? 다음에 같은 파일을 고르면 알림을 처음부터 다시 읽어요. 같은 날짜·금액으로 이미 들어간 내역은 건너뛰어요.'))return;
       try{localStorage.removeItem(NOTIF_SEEN)}catch(e){}
@@ -600,6 +699,7 @@ function viewSettings(){
   out.push(h('div',{class:'card'},h('h3',null,'지난 거래내역 파일 가져오기'),
     h('div',{class:'sub'},'은행이나 카드사에서 내려받은 거래내역 파일(CSV, 엑셀)을 골라 주세요. 파일은 이 폰 안에서만 읽고 어디로도 보내지 않아요. 날짜·금액·내용 칸을 찾아 미리 보여 드리고, 확인한 뒤에 저장해요.'),
     h('button',{class:'btn sec',onclick:()=>histFile.click()},'📂 거래내역 파일 고르기')));
+  out.push(viewCardSettings());
   out.push(viewCatSettings());
   {const n=(S.settings.fxHide||[]).length;
    out.push(h('div',{class:'card'},h('h3',null,'고정비'),
@@ -708,7 +808,8 @@ async function importNotif(text){
     const rec={id:uid(),d:r.date,t:r.type,a:r.amount,c:r.cat||(r.type==='i'?'기타수입':(catGuess(r.merchant)||'경조/기타')),m:r.merchant};
     /* 카드 대금 출금은 카드값으로 남긴다(합계에서는 빠짐: 카드 결제가 이미 하나하나 들어가 있으니까) */
     if(bill){rec.t='e';rec.c='카드값';rec.m=billName(b.title+'\n'+b.body);bills++}
-    {const sv=srcOf(b.app,b.title+'\n'+b.body);if(sv)rec.s=sv}
+    {const sv=srcOf(b.app,b.title+'\n'+b.body);if(sv)rec.s=sv;
+     if(/카드$/.test(sv||'')){const no=cardNo(b.title+'\n'+b.body);if(no)rec.n=no}}
     /* 같은 결제가 카드 앱과 은행 앱(체크카드 출금)에서, 또는 한 앱에서 두 번 알려 오는 경우: 몇 분 안의 같은 금액은 한 건으로 */
     const tm=(b.time.match(/(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})/)||null);
     const ts=tm?Date.UTC(+tm[1],tm[2]-1,+tm[3],+tm[4],+tm[5]):null;
@@ -720,7 +821,7 @@ async function importNotif(text){
       /* 예전에 저장된 내역은 직접 고쳤을 수 있으니 그대로 두고, 겹친 알림만 버린다 */
       if(twin.old){}
       else if(/승인/.test(txt)&&!twin.card){
-        twin.rec.m=rec.m;twin.rec.c=rec.c;
+        twin.rec.m=rec.m;twin.rec.c=rec.c;if(rec.n)twin.rec.n=rec.n;
         /* 같은 은행의 체크카드면 카드로, 다른 은행 통장에서 빠져나간 결제(예: KB Pay를 우리 통장으로 결제)면 통장 표시를 남긴다 */
         const tb=(twin.rec.s||'').replace(/카드|통장/,''),nb=(rec.s||'').replace(/카드|통장/,'');
         if(rec.s&&(!twin.rec.s||tb===nb||/카드/.test(twin.rec.s)))twin.rec.s=rec.s;
@@ -1044,14 +1145,14 @@ async function doImport(text){
     S.months[ym]=[...map.values()];
     await persist(ym);
   }
-  if(j.settings&&j.settings.budget){S.settings={budget:j.settings.budget,fxHide:Array.isArray(j.settings.fxHide)?j.settings.fxHide.filter(x=>typeof x==='string').slice(0,200):[],cats:cleanCats(j.settings.cats)};await saveSettings()}
+  if(j.settings&&j.settings.budget){S.settings={budget:j.settings.budget,fxHide:Array.isArray(j.settings.fxHide)?j.settings.fxHide.filter(x=>typeof x==='string').slice(0,200):[],cats:cleanCats(j.settings.cats),myCards:cleanMyCards(j.settings.myCards)};await saveSettings()}
   await loadMonth(S.ym);render();toast(n+'건을 가져왔어요');
 }
 
 /* ---------- sheet ---------- */
 function openSheet(tx,prefill){
   confirmDel=false;showPaste=false;pasteText='';
-  F=tx?{id:tx.id,t:tx.t,a:String(tx.a),m:tx.m,c:tx.c,d:tx.d,s:tx.s||'',fx:!!tx.fx}:Object.assign({id:null,t:'e',a:'',m:'',c:'',d:todayStr(),s:'',fx:false},prefill||{});
+  F=tx?{id:tx.id,t:tx.t,a:String(tx.a),m:tx.m,c:tx.c,d:tx.d,s:tx.s||'',fx:!!tx.fx,n:tx.n||'',cid:tx.cid||'',nx:!!tx.nx}:Object.assign({id:null,t:'e',a:'',m:'',c:'',d:todayStr(),s:'',fx:false,n:'',cid:'',nx:false},prefill||{});
   drawSheet();$('#shade').hidden=false;$('#sheet').hidden=false;
 }
 function closeSheet(){$('#shade').hidden=true;$('#sheet').hidden=true;F=null}
@@ -1078,6 +1179,13 @@ function drawSheet(){
     h('label',null,'카드·통장'),
     h('div',{class:'chips'},SRCS.map(x=>h('button',{class:'chip'+(F.s===x?' on':''),onclick:()=>{F.s=F.s===x?'':x;drawSheet()}},x)))
   ];
+  if(F.t==='e'&&/카드$/.test(F.s)){
+    const mine=myCards().filter(c=>c.brand===F.s);
+    if(mine.length>1)kids.push(h('label',null,'어느 '+F.s+'인가요?'),h('div',{class:'chips'},mine.map(c=>
+      h('button',{class:'chip'+(cardOf({t:'e',s:F.s,n:F.n,cid:F.cid})===c?' on':''),onclick:()=>{F.cid=c.id;drawSheet()}},c.name+(c.no?' ·'+c.no:'')))));
+    if(mine.length)kids.push(h('label',null,'카드 실적'),h('div',{class:'chips'},
+      h('button',{class:'chip'+(F.nx?' on':''),onclick:()=>{F.nx=!F.nx;drawSheet()}},'실적에서 빼기')));
+  }
   if(F.t==='e')kids.push(h('label',null,'고정비'),h('div',{class:'chips'},
     h('button',{class:'chip'+(F.fx?' on':''),onclick:()=>{F.fx=!F.fx;drawSheet()}},'📌 매달 나가는 고정비')));
   if(!F.id){
@@ -1103,6 +1211,7 @@ async function saveTx(){
   const rec={id:F.id||uid(),d:F.d,t:F.t,a,c:F.c||(F.t==='i'?'기타수입':(catGuess(m)||'경조/기타')),m};
   if(F.s)rec.s=F.s;
   if(F.fx&&rec.t==='e')rec.fx=true;
+  if(rec.t==='e'&&/카드$/.test(rec.s||'')){if(F.n)rec.n=F.n;if(F.cid)rec.cid=F.cid;if(F.nx)rec.nx=true}
   const nym=ymOf(rec.d);
   await loadMonth(nym);
   const touched=new Set([nym]);
@@ -1139,7 +1248,7 @@ $('#shade').onclick=closeSheet;
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   try{if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')}catch(e){}
   await Store.init();
-  try{const s=await Store.get('settings');if(s&&s.budget)S.settings={budget:{total:s.budget.total||0,cats:s.budget.cats||{}},fxHide:Array.isArray(s.fxHide)?s.fxHide.filter(x=>typeof x==='string').slice(0,200):[],cats:cleanCats(s.cats)}}catch(e){}
+  try{const s=await Store.get('settings');if(s&&s.budget)S.settings={budget:{total:s.budget.total||0,cats:s.budget.cats||{}},fxHide:Array.isArray(s.fxHide)?s.fxHide.filter(x=>typeof x==='string').slice(0,200):[],cats:cleanCats(s.cats),myCards:cleanMyCards(s.myCards)}}catch(e){}
   await loadMonth(S.ym);
   render();
   /* 직접 호스팅할 때 단축어에서 열기: ?text=알림문구 또는 ?a=금액&m=가맹점&t=e|i */
