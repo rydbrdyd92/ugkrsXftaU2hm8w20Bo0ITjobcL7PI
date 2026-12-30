@@ -220,7 +220,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-30a';
+const VERSION='2026-12-30b';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -1027,7 +1027,7 @@ const notifFile=h('input',{type:'file',accept:'.txt,text/plain',style:'display:n
 document.body.append(notifFile);
 
 /* ---------- 지난 거래내역 파일 가져오기 ----------
-   은행·카드사에서 내려받은 파일(CSV, 엑셀 .xlsx, 웹 엑셀 .xls)을 폰 안에서만 읽어 내역으로 넣는다.
+   은행·카드사에서 내려받은 파일(CSV, 엑셀 .xlsx, 예전 엑셀 .xls, 웹 엑셀 .xls)을 폰 안에서만 읽어 내역으로 넣는다.
    칸 이름을 보고 날짜·출금·입금·내용 칸을 찾고, 못 찾으면 직접 고르게 한다.
    같은 날짜·종류·금액이 이미 있으면 그만큼 건너뛴다(알림으로 들어간 내역과 겹치지 않게). */
 function decodeText(buf){
@@ -1113,10 +1113,113 @@ async function parseXLSX(buf){
   }
   return rows;
 }
+/* 예전 엑셀(.xls, BIFF8/BIFF5) 읽기: 복합 문서(CFB)에서 Workbook 스트림을 꺼내 첫 시트의 칸 값만 읽는다.
+   숫자·날짜는 엑셀 원래 숫자 그대로 돌려주고(날짜 칸은 normDate가 일련번호를 날짜로 바꾼다), 글자는 그대로. */
+function cfbStream(u8,names){
+  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  const u32=o=>dv.getUint32(o,true),u16=o=>dv.getUint16(o,true);
+  const ssz=1<<u16(30),msz=1<<u16(32),cutoff=u32(56);
+  const sec=n=>512+n*ssz;
+  const fatSecs=[];for(let i=0;i<109;i++){const v=u32(76+i*4);if(v<0xFFFFFFFA)fatSecs.push(v)}
+  let dif=u32(68),guard=0;
+  while(dif<0xFFFFFFFA&&guard++<10000){const b=sec(dif),per=ssz/4-1;for(let i=0;i<per;i++){const v=u32(b+i*4);if(v<0xFFFFFFFA)fatSecs.push(v)}dif=u32(b+per*4)}
+  const fat=[];for(const f of fatSecs){const b=sec(f);for(let i=0;i<ssz/4;i++)fat.push(b+i*4+4<=u8.length?u32(b+i*4):0xFFFFFFFE)}
+  const chain=(start,table)=>{const out=[];let c=start,g=0;while(c<0xFFFFFFFA&&g++<1e6&&c<table.length+1){out.push(c);c=table[c]}return out};
+  const readBig=(start,size)=>{const out=new Uint8Array(size);let o=0;for(const c of chain(start,fat)){const b=sec(c);const n=Math.min(ssz,size-o);if(n<=0)break;out.set(u8.subarray(b,b+n),o);o+=n}return out};
+  const dirBytes=readBig(u32(48),chain(u32(48),fat).length*ssz);
+  const ents=[];
+  for(let o=0;o+128<=dirBytes.length;o+=128){
+    const d=new DataView(dirBytes.buffer,o,128);const nl=d.getUint16(64,true);
+    let nm='';for(let i=0;i+2<nl;i+=2)nm+=String.fromCharCode(d.getUint16(i,true));
+    ents.push({nm,type:dirBytes[o+66],start:d.getUint32(116,true),size:d.getUint32(120,true)});
+  }
+  const root=ents.find(e=>e.type===5);
+  const ent=ents.find(e=>e.type===2&&names.includes(e.nm));
+  if(!ent)return null;
+  if(ent.size>=cutoff||!root)return readBig(ent.start,ent.size);
+  const mini=readBig(root.start,root.size);
+  const mfat=[];{const ms=u32(60);if(ms<0xFFFFFFFA){const mb=readBig(ms,chain(ms,fat).length*ssz);const md=new DataView(mb.buffer);for(let i=0;i+4<=mb.length;i+=4)mfat.push(md.getUint32(i,true))}}
+  const out=new Uint8Array(ent.size);let o=0;
+  for(const c of chain(ent.start,mfat)){const n=Math.min(msz,ent.size-o);if(n<=0)break;out.set(mini.subarray(c*msz,c*msz+n),o);o+=n}
+  return out;
+}
+function parseXLS(buf){
+  const u8=new Uint8Array(buf);
+  const wb=cfbStream(u8,['Workbook','Book']);
+  if(!wb)throw new Error('엑셀 파일에서 내용을 찾지 못했어요');
+  const dv=new DataView(wb.buffer,wb.byteOffset,wb.byteLength);
+  const u16=o=>dv.getUint16(o,true),u32=o=>dv.getUint32(o,true);
+  let euckr=null;try{euckr=new TextDecoder('euc-kr')}catch(e){}
+  const ansi=b=>euckr?euckr.decode(b):String.fromCharCode(...b);
+  const rk=v=>{let n;if(v&2)n=(v>>2);else{const b=new DataView(new ArrayBuffer(8));b.setUint32(4,v&0xFFFFFFFC,true);b.setUint32(0,0,true);n=b.getFloat64(0,true)}return v&1?n/100:n};
+  const num=n=>Number.isInteger(n)?String(n):String(Math.round(n*1e6)/1e6);
+  /* 레코드를 모아 CONTINUE를 붙인다(SST 문자열이 레코드 경계를 넘을 수 있어 경계 위치를 기억) */
+  const recs=[];
+  for(let o=0;o+4<=wb.length;){
+    const id=u16(o),len=u16(o+2),st=o+4;o=st+len;if(o>wb.length)break;
+    if(id===0x003C&&recs.length){const r=recs[recs.length-1];r.parts.push([st,len])}
+    else recs.push({id,parts:[[st,len]]});
+  }
+  let biff8=true,sst=[],state=0,rows=[],done=false;
+  const put=(r,c,v)=>{if(r>65535||c>255)return;while(rows.length<=r)rows.push([]);const row=rows[r];while(row.length<c)row.push('');row[c]=v};
+  /* 레코드 조각들을 이어 읽는 읽개. 문자열 문자 중간에 조각이 바뀌면 새 조각 첫 바이트가 글자 폭 표시 */
+  function reader(parts){
+    let pi=0,po=0;
+    const left=()=>parts[pi]?parts[pi][1]-po:0;
+    const next=()=>{pi++;po=0};
+    const byte=()=>{while(pi<parts.length&&left()<=0)next();if(pi>=parts.length)throw new Error('eof');const v=wb[parts[pi][0]+po];po++;return v};
+    const w16=()=>byte()|(byte()<<8);
+    const w32=()=>(w16()|(w16()<<16))>>>0;
+    const str=(cch,flags)=>{
+      let wide=flags&1,out='';
+      while(out.length<cch){
+        if(left()<=0){next();if(pi>=parts.length)break;wide=byte()&1}
+        if(wide){const c=byte()|(byte()<<8);out+=String.fromCharCode(c)}
+        else{const bs=[];while(out.length+bs.length<cch&&left()>0)bs.push(byte());out+=biff8?String.fromCharCode(...bs):ansi(new Uint8Array(bs))}
+      }
+      return out;
+    };
+    const skip=n=>{for(let i=0;i<n;i++)byte()};
+    const xstr=(lenBytes)=>{const cch=lenBytes===1?byte():w16();if(!biff8){const bs=[];for(let i=0;i<cch;i++)bs.push(byte());return ansi(new Uint8Array(bs))}
+      const fl=byte();const rt=fl&8?w16():0;const ex=fl&4?w32():0;const s=str(cch,fl);skip(rt*4+ex);return s};
+    return {byte,w16,w32,str,skip,xstr,left};
+  }
+  let pendStr=null;
+  for(const rec of recs){
+    if(done)break;
+    const [st,len]=rec.parts[0];
+    const id=rec.id;
+    if(id===0x0809||id===0x0209||id===0x0409){
+      const ver=u16(st),typ=u16(st+2);if(id===0x0809)biff8=ver===0x0600;else biff8=false;
+      if(typ===0x0010)state=state===0?1:state;continue}
+    if(id===0x002F)throw new Error('암호가 걸린 엑셀 파일이라 읽을 수 없어요. 암호를 풀어 다시 저장해 주세요');
+    if(id===0x000A){if(state===1){done=true}continue}
+    if(id===0x00FC){
+      const r=reader(rec.parts);r.w32();const n=r.w32();
+      try{for(let i=0;i<n;i++)sst.push(r.xstr(2))}catch(e){}
+      continue}
+    if(state!==1)continue;
+    const row=len>=2?u16(st):0,col=len>=4?u16(st+2):0;
+    if(id===0x00FD){put(row,col,sst[u32(st+6)]??'')}
+    else if(id===0x0203){put(row,col,num(dv.getFloat64(st+6,true)))}
+    else if(id===0x027E||id===0x007E){put(row,col,num(rk(u32(st+6))))}
+    else if(id===0x00BD){const last=u16(st+len-2);for(let c=col,o=st+4;c<=last;c++,o+=6)put(row,c,num(rk(u32(o+2))))}
+    else if(id===0x0204||id===0x0004){const r=reader([[st+6,len-6]].concat(rec.parts.slice(1)));put(row,col,r.xstr(2))}
+    else if(id===0x00D6){const r=reader([[st+6,len-6]].concat(rec.parts.slice(1)));put(row,col,r.xstr(2))}
+    else if(id===0x0006||id===0x0406||id===0x0206){
+      if(u16(st+12)===0xFFFF){const k=wb[st+6];if(k===0){pendStr=[row,col]}else if(k===1)put(row,col,wb[st+8]?'TRUE':'FALSE')}
+      else put(row,col,num(dv.getFloat64(st+6,true)))}
+    else if(id===0x0207||id===0x0007){if(pendStr){const r=reader(rec.parts);put(pendStr[0],pendStr[1],biff8?r.xstr(2):r.xstr(2));pendStr=null}}
+    else if(id===0x0205){put(row,col,wb[st+7]?'':(wb[st+6]?'TRUE':'FALSE'))}
+  }
+  if(!rows.length)throw new Error('엑셀 첫 시트에서 내용을 찾지 못했어요');
+  return rows;
+}
 async function readTable(file){
   const buf=await file.arrayBuffer();const u8=new Uint8Array(buf);
   if(u8[0]===0x50&&u8[1]===0x4b)return parseXLSX(buf);
-  if(u8[0]===0xd0&&u8[1]===0xcf)throw new Error('예전 엑셀(.xls) 형식이라 바로 읽을 수 없어요. 파일을 Numbers에서 열어 CSV로 내보낸 뒤 가져와 주세요');
+  if(u8[0]===0xd0&&u8[1]===0xcf&&u8[2]===0x11&&u8[3]===0xe0){
+    try{return parseXLS(buf)}catch(e){throw new Error(/암호|찾지/.test(e.message)?e.message:'예전 엑셀(.xls) 파일이 손상됐거나 읽을 수 없는 모양이에요. 은행에서 다시 내려받거나, Numbers에서 열어 CSV로 내보낸 뒤 가져와 주세요')}}
   const text=decodeText(buf);
   if(/<table/i.test(text))return parseHTMLTable(text);
   return parseCSV(text);
