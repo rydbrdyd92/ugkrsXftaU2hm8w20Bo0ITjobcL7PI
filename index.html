@@ -84,6 +84,18 @@ h3{margin:0 0 8px;font-size:15px}
 .hero .meta{display:flex;justify-content:space-between;font-size:13px;color:var(--sub);margin-top:12px}
 .lw{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
 .cic{width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;flex:0 0 auto;background:var(--chip)}
+.donut{position:relative;width:176px;height:176px;margin:2px auto 8px}
+.donut svg{display:block;width:100%;height:100%;transform:rotate(-90deg)}
+.donut .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none}
+.donut .ctr small{font-size:12px;color:var(--sub)}
+.donut .ctr b{font-size:21px;font-weight:800;letter-spacing:-.3px;font-variant-numeric:tabular-nums}
+.lgs{margin:6px 0 2px;width:100%}
+.lg{display:flex;align-items:center;gap:8px;width:100%;padding:6px 0;font-size:14px;text-align:left}
+.lg i{width:10px;height:10px;border-radius:3px;flex:0 0 auto}
+.lg span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lg em{font-style:normal;color:var(--sub);font-size:13px;min-width:38px;text-align:right}
+.lg b{font-weight:600;font-variant-numeric:tabular-nums;min-width:88px;text-align:right}
+.hero .cmp.c{text-align:center}
 .toast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:99px;font-size:14px;z-index:40;max-width:88vw}
 </style>
 </head>
@@ -208,7 +220,7 @@ const shiftYM=(ym,n)=>{let [y,m]=ym.split('-').map(Number);m+=n;while(m>12){m-=1
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const WD=['일','월','화','수','목','금','토'];
-const VERSION='2026-12-22b';
+const VERSION='2026-12-30a';
 
 function h(tag,props,...kids){
   const e=document.createElement(tag);
@@ -645,20 +657,42 @@ const custCats=t=>((S.settings.cats||{})[t]||[]);
 const catsE=()=>CATS_E.concat(custCats('e').map(x=>x.n).filter(n=>!CATS_E.includes(n)));
 const catsI=()=>CATS_I.concat(custCats('i').map(x=>x.n).filter(n=>!CATS_I.includes(n)));
 function catIcon(c){const cu=custCats('e').concat(custCats('i')).find(x=>x.n===c);const x=CAT_IC[c]||(cu?[cu.ic||'🏷️','120,130,145']:['•','120,130,145']);return h('span',{class:'cic',style:'background:rgba('+x[1]+',.16)'},x[0])}
+/* 내역 탭 맨 위 도넛 차트: 카테고리별 지출 비율(상위 5개 + 그 외) */
+const PAL=['47,107,255','30,170,110','255,140,60','230,80,150','120,90,220','240,170,20','230,70,80','20,160,180'];
+function catRGB(c,i){if(CAT_IC[c]&&c!=='경조/기타')return CAT_IC[c][1];return PAL[i%PAL.length]}
+function donutChart(ym,e,byCat){
+  const keys=Object.keys(byCat).filter(k=>byCat[k]>0).sort((a,b)=>byCat[b]-byCat[a]);
+  let segs=keys.slice(0,5).map((k,i)=>({k,a:byCat[k],rgb:catRGB(k,i)}));
+  const rest=keys.slice(5).reduce((x,k)=>x+byCat[k],0);
+  if(rest>0)segs.push({k:'그 외',a:rest,rgb:'150,156,168'});
+  const R=60,C=2*Math.PI*R;let off=0,svg='';
+  if(!e)svg='<circle cx="80" cy="80" r="'+R+'" fill="none" stroke="currentColor" stroke-opacity=".12" stroke-width="20"/>';
+  else segs.forEach(sg=>{const len=sg.a/e*C;
+    svg+='<circle cx="80" cy="80" r="'+R+'" fill="none" stroke="rgb('+sg.rgb+')" stroke-width="20" stroke-dasharray="'+Math.max(0,len-(segs.length>1?1.5:0)).toFixed(2)+' '+(C).toFixed(2)+'" stroke-dashoffset="'+(-off).toFixed(2)+'"/>';off+=len});
+  const box=h('div',{class:'donut',role:'img','aria-label':(+ym.slice(5,7))+'월 카테고리별 지출 '+segs.map(sg=>sg.k+' '+Math.round(sg.a/e*100)+'%').join(', ')});
+  box.innerHTML='<svg viewBox="0 0 160 160" aria-hidden="true">'+svg+'</svg>';
+  box.append(h('div',{class:'ctr'},h('small',null,(+ym.slice(5,7))+'월에 쓴 돈'),h('b',null,won(e))));
+  const lgs=h('div',{class:'lgs'});
+  segs.forEach(sg=>lgs.append(h('button',{class:'lg',onclick:()=>{S.tab='stats';render();window.scrollTo(0,0)}},
+    h('i',{style:'background:rgb('+sg.rgb+')'}),h('span',null,sg.k),h('em',null,Math.round(sg.a/e*100)+'%'),h('b',null,won(sg.a)))));
+  return {box,lgs:segs.length?lgs:null};
+}
 function spentUntil(ym,day){return monthTx(ym).reduce((s,t)=>s+(t.t!=='i'&&!NOSUM.has(t.c)&&+t.d.slice(8,10)<=day?t.a:0),0)}
 function viewList(){
-  const {e,i}=totals(S.ym);
+  const {e,i,byCat}=totals(S.ym);
   const out=[];
   const b=S.settings.budget.total;
   const isNow=S.ym===todayStr().slice(0,7);
-  const sum=h('div',{class:'card hero'},h('small',null,(+S.ym.slice(5,7))+'월에 쓴 돈'),h('div',{class:'big'},won(e)));
+  const dn=donutChart(S.ym,e,byCat);
+  const sum=h('div',{class:'card hero'},dn.box);
   {const pym=shiftYM(S.ym,-1);
    if(S.months[pym]&&monthTx(pym).some(t=>t.t!=='i')){
      const day=isNow?+todayStr().slice(8,10):31,pe=spentUntil(pym,day),d=e-pe;
-     sum.append(h('div',{class:'cmp '+(d<0?'down':d>0?'up':'')},(isNow?'지난달 이맘때보다 ':'지난달보다 ')+(d===0?'똑같이 썼어요':won(Math.abs(d))+(d<0?' 덜 썼어요':' 더 썼어요'))));
+     sum.append(h('div',{class:'cmp c '+(d<0?'down':d>0?'up':'')},(isNow?'지난달 이맘때보다 ':'지난달보다 ')+(d===0?'똑같이 썼어요':won(Math.abs(d))+(d<0?' 덜 썼어요':' 더 썼어요'))));
    }else if(S.months[pym]){
-     sum.append(h('div',{class:'cmp',style:'color:var(--sub);font-weight:500'},'지난달 기록이 없어서 비교는 다음 달부터 보여요'));
+     sum.append(h('div',{class:'cmp c',style:'color:var(--sub);font-weight:500'},'지난달 기록이 없어서 비교는 다음 달부터 보여요'));
    }}
+  if(dn.lgs)sum.append(dn.lgs);
   if(b>0){
     const left=b-e,pct=Math.round(e/b*100);
     sum.append(budgetBar(e,b),h('div',{class:'meta',style:'margin-top:6px'},
